@@ -1,0 +1,83 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #f3f2ee;
+    color: #1a1c1e;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Precision industrial range sliders (no decorative gloss) */
+input[type="range"].veludo-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].veludo-slider:focus-visible {
+  outline: 1px solid #d9531e;
+  outline-offset: 2px;
+}
+
+input[type="range"].veludo-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  background: #3d4147;
+  border-radius: 1px;
+}
+
+input[type="range"].veludo-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 15px;
+  margin-top: -6px;
+  background: #f2f1ed;
+  border: 1px solid #141618;
+  border-radius: 1px;
+  box-shadow: none;
+}
+
+input[type="range"].veludo-slider::-webkit-slider-thumb:hover {
+  background: #d9531e;
+}
+
+input[type="range"].veludo-slider::-moz-range-track {
+  height: 3px;
+  background: #3d4147;
+  border-radius: 1px;
+}
+
+input[type="range"].veludo-slider::-moz-range-thumb {
+  width: 11px;
+  height: 15px;
+  background: #f2f1ed;
+  border: 1px solid #141618;
+  border-radius: 1px;
+}
+
+input[type="range"].veludo-slider.light-track::-webkit-slider-runnable-track {
+  background: #c8c5bc;
+}
+
+input[type="range"].veludo-slider.light-track::-webkit-slider-thumb {
+  background: #242629;
+  border-color: #141618;
+}
+
+input[type="range"].veludo-slider.light-track::-webkit-slider-thumb:hover {
+  background: #d9531e;
+}

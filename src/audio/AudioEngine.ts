@@ -1,0 +1,536 @@
+/**
+ * AudioEngine — Web Audio API host bridging local file playback, Signal Lab buffers,
+ * live microphone/interface capture, and the real-time VeludoWorklet DSP node.
+ *
+ * Diagnostics and rolling timeline histories live in mutable ring structures outside
+ * React state so Canvas visualizations can poll at 60 fps without triggering React
+ * re-renders per audio frame.
+ */
+
+import {
+  createDiagnosticsSnapshot,
+  DiagnosticsSnapshot,
+} from '../dsp/engine/Diagnostics';
+import { DEFAULT_PARAMETERS, VeludoParameters } from '../dsp/engine/Parameters';
+import { renderOffline } from './OfflineRenderer';
+import { downloadWav, WavBitDepth } from './WavExporter';
+import workletUrl from './VeludoWorklet.ts?worker&url';
+
+export type InputSourceMode = 'file' | 'signal' | 'mic';
+
+export interface TimelineEntry {
+  f0: number;
+  pitchConfidence: number;
+  voicingConfidence: number;
+  isVoiced: boolean;
+  subHarmonicity: number;
+  requestedAmount: number;
+  effectiveAlpha: number;
+  transientProbability: number;
+}
+
+export interface AudioTransportState {
+  sourceMode: InputSourceMode;
+  sourceLabel: string;
+  isPlaying: boolean;
+  isMicActive: boolean;
+  loop: boolean;
+  durationSec: number;
+  currentTimeSec: number;
+  sampleRate: number;
+  hasBuffer: boolean;
+  errorMessage: string | null;
+}
+
+export const TIMELINE_CAPACITY = 260;
+export const SPECTROGRAM_COLUMNS = 220;
+export const SPECTROGRAM_BINS = 256;
+
+export class AudioEngine {
+  private ctx: AudioContext | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private sourceNode: AudioBufferSourceNode | null = null;
+  private micStream: MediaStream | null = null;
+  private micSourceNode: MediaStreamAudioSourceNode | null = null;
+  private workletLoaded: boolean = false;
+
+  private audioBuffer: AudioBuffer | null = null;
+  private monoSourceData: Float32Array | null = null;
+
+  private params: VeludoParameters = { ...DEFAULT_PARAMETERS };
+  private sourceMode: InputSourceMode = 'signal';
+  private sourceLabel: string = 'Signal Lab — Period Tripling (f0/3)';
+  private isPlaying: boolean = false;
+  private isMicActive: boolean = false;
+  private loop: boolean = true;
+  private playStartContextTime: number = 0;
+  private pauseOffsetSec: number = 0;
+  private errorMessage: string | null = null;
+
+  // Decoupled real-time visualization store (polled by requestAnimationFrame)
+  public latestDiagnostics: DiagnosticsSnapshot = createDiagnosticsSnapshot(2048, 512, 48000);
+  public diagnosticsVersion: number = 0;
+
+  // Rolling timeline ring buffer
+  public readonly timeline: TimelineEntry[] = [];
+  public timelineHead: number = 0;
+  public timelineLength: number = 0;
+
+  // Rolling spectrogram rings (log-frequency resampled to SPECTROGRAM_BINS rows)
+  public readonly specOrigCols: Float32Array[] = [];
+  public readonly specProcCols: Float32Array[] = [];
+  public readonly specDeltaCols: Float32Array[] = [];
+  public specHead: number = 0;
+  public specCount: number = 0;
+
+  private transportListeners: Set<(state: AudioTransportState) => void> = new Set();
+
+  constructor() {
+    for (let i = 0; i < TIMELINE_CAPACITY; i++) {
+      this.timeline.push({
+        f0: 0,
+        pitchConfidence: 0,
+        voicingConfidence: 0,
+        isVoiced: false,
+        subHarmonicity: 0,
+        requestedAmount: 0,
+        effectiveAlpha: 0,
+        transientProbability: 0,
+      });
+    }
+    for (let c = 0; c < SPECTROGRAM_COLUMNS; c++) {
+      this.specOrigCols.push(new Float32Array(SPECTROGRAM_BINS).fill(-120));
+      this.specProcCols.push(new Float32Array(SPECTROGRAM_BINS).fill(-120));
+      this.specDeltaCols.push(new Float32Array(SPECTROGRAM_BINS).fill(-120));
+    }
+  }
+
+  public subscribeTransport(listener: (state: AudioTransportState) => void): () => void {
+    this.transportListeners.add(listener);
+    listener(this.getTransportState());
+    return () => {
+      this.transportListeners.delete(listener);
+    };
+  }
+
+  public getTransportState(): AudioTransportState {
+    const durationSec = this.audioBuffer ? this.audioBuffer.duration : 0;
+    let currentTimeSec = this.pauseOffsetSec;
+    if (this.isPlaying && this.ctx && durationSec > 0) {
+      const elapsed = this.ctx.currentTime - this.playStartContextTime;
+      currentTimeSec = this.loop
+        ? (this.pauseOffsetSec + elapsed) % durationSec
+        : Math.min(durationSec, this.pauseOffsetSec + elapsed);
+    }
+
+    return {
+      sourceMode: this.sourceMode,
+      sourceLabel: this.sourceLabel,
+      isPlaying: this.isPlaying,
+      isMicActive: this.isMicActive,
+      loop: this.loop,
+      durationSec,
+      currentTimeSec,
+      sampleRate: this.ctx ? this.ctx.sampleRate : 48000,
+      hasBuffer: this.monoSourceData !== null && this.monoSourceData.length > 0,
+      errorMessage: this.errorMessage,
+    };
+  }
+
+  private emitTransport(): void {
+    const state = this.getTransportState();
+    this.transportListeners.forEach((fn) => fn(state));
+  }
+
+  public getSampleRate(): number {
+    return this.ctx ? this.ctx.sampleRate : 48000;
+  }
+
+  public getSourceSamples(): Float32Array | null {
+    return this.monoSourceData;
+  }
+
+  /**
+   * Lazily initializes AudioContext and loads the VeludoWorklet module.
+   */
+  public async ensureAudioContext(): Promise<AudioContext> {
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+    if (!this.workletLoaded) {
+      await this.ctx.audioWorklet.addModule(workletUrl);
+      this.workletLoaded = true;
+    }
+    if (!this.workletNode) {
+      this.workletNode = new AudioWorkletNode(this.ctx, 'veludo-processor', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        processorOptions: {
+          initialParams: this.params,
+        },
+      });
+      this.workletNode.connect(this.ctx.destination);
+      this.workletNode.port.onmessage = (event: MessageEvent) => {
+        const msg = event.data;
+        if (msg && msg.type === 'diagnostics' && msg.data) {
+          this.handleDiagnosticsMessage(msg.data as DiagnosticsSnapshot);
+        }
+      };
+    }
+    return this.ctx;
+  }
+
+  public setParameters(partial: Partial<VeludoParameters>): void {
+    this.params = { ...this.params, ...partial };
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({
+        type: 'setParams',
+        params: partial,
+      });
+    }
+  }
+
+  public setLoop(enabled: boolean): void {
+    this.loop = enabled;
+    if (this.sourceNode) {
+      this.sourceNode.loop = enabled;
+    }
+    this.emitTransport();
+  }
+
+  /**
+   * Loads a mono Float32Array (e.g. from Signal Lab) into the playback buffer.
+   */
+  public async loadMonoSamples(
+    samples: Float32Array,
+    sampleRate: number,
+    label: string,
+    mode: InputSourceMode = 'signal'
+  ): Promise<void> {
+    const wasPlaying = this.isPlaying;
+    this.stopSourceNode();
+    this.stopMic();
+
+    this.sourceMode = mode;
+    this.sourceLabel = label;
+    this.monoSourceData = samples;
+    this.pauseOffsetSec = 0;
+    this.errorMessage = null;
+
+    if (this.ctx) {
+      const buf = this.ctx.createBuffer(1, samples.length, sampleRate);
+      buf.getChannelData(0).set(samples);
+      this.audioBuffer = buf;
+    } else {
+      // Create lightweight AudioBuffer once context initializes
+      this.audioBuffer = null;
+    }
+
+    this.emitTransport();
+    if (wasPlaying) {
+      await this.play();
+    }
+  }
+
+  /**
+   * Decodes a local user audio file (WAV, MP3, FLAC, OGG, M4A) into mono playback buffer.
+   */
+  public async loadAudioFile(file: File): Promise<void> {
+    try {
+      this.errorMessage = null;
+      const ctx = await this.ensureAudioContext();
+      this.stopSourceNode();
+      this.stopMic();
+
+      const arrayBuffer = await file.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arrayBuffer);
+
+      // Downmix to mono Float32Array for consistent monophonic vocal processing & WAV export
+      const length = decoded.length;
+      const mono = new Float32Array(length);
+      if (decoded.numberOfChannels === 1) {
+        mono.set(decoded.getChannelData(0));
+      } else {
+        const ch0 = decoded.getChannelData(0);
+        const ch1 = decoded.getChannelData(1);
+        for (let i = 0; i < length; i++) {
+          mono[i] = 0.5 * (ch0[i] + ch1[i]);
+        }
+      }
+
+      const monoBuffer = ctx.createBuffer(1, length, decoded.sampleRate);
+      monoBuffer.getChannelData(0).set(mono);
+
+      this.audioBuffer = monoBuffer;
+      this.monoSourceData = mono;
+      this.sourceMode = 'file';
+      this.sourceLabel = file.name;
+      this.pauseOffsetSec = 0;
+      this.clearVisualHistory();
+      this.emitTransport();
+    } catch (err) {
+      this.errorMessage =
+        err instanceof Error ? `Failed to decode audio file: ${err.message}` : 'Failed to decode audio file.';
+      this.emitTransport();
+    }
+  }
+
+  /**
+   * Starts playback of the current file or Signal Lab buffer.
+   */
+  public async play(): Promise<void> {
+    try {
+      this.errorMessage = null;
+      const ctx = await this.ensureAudioContext();
+      this.stopMic();
+      this.stopSourceNode();
+
+      if (!this.monoSourceData || this.monoSourceData.length === 0) {
+        return;
+      }
+
+      if (!this.audioBuffer || this.audioBuffer.length !== this.monoSourceData.length) {
+        const buf = ctx.createBuffer(1, this.monoSourceData.length, ctx.sampleRate);
+        buf.getChannelData(0).set(this.monoSourceData);
+        this.audioBuffer = buf;
+      }
+
+      if (this.pauseOffsetSec >= this.audioBuffer.duration) {
+        this.pauseOffsetSec = 0;
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = this.audioBuffer;
+      src.loop = this.loop;
+      src.connect(this.workletNode!);
+
+      src.onended = () => {
+        if (this.sourceNode === src && !this.loop) {
+          this.isPlaying = false;
+          this.pauseOffsetSec = 0;
+          this.sourceNode = null;
+          this.emitTransport();
+        }
+      };
+
+      this.playStartContextTime = ctx.currentTime;
+      src.start(0, this.pauseOffsetSec);
+      this.sourceNode = src;
+      this.isPlaying = true;
+      this.emitTransport();
+    } catch (err) {
+      this.errorMessage =
+        err instanceof Error ? `Playback error: ${err.message}` : 'Audio playback error.';
+      this.emitTransport();
+    }
+  }
+
+  public pause(): void {
+    if (!this.isPlaying || !this.ctx || !this.audioBuffer) {
+      return;
+    }
+    const elapsed = this.ctx.currentTime - this.playStartContextTime;
+    this.pauseOffsetSec = this.loop
+      ? (this.pauseOffsetSec + elapsed) % this.audioBuffer.duration
+      : Math.min(this.audioBuffer.duration, this.pauseOffsetSec + elapsed);
+    this.stopSourceNode();
+    this.isPlaying = false;
+    this.emitTransport();
+  }
+
+  public stop(): void {
+    this.stopSourceNode();
+    this.stopMic();
+    this.isPlaying = false;
+    this.pauseOffsetSec = 0;
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'reset' });
+    }
+    this.emitTransport();
+  }
+
+  public async seek(timeSec: number): Promise<void> {
+    if (!this.audioBuffer) return;
+    const clamped = Math.max(0, Math.min(this.audioBuffer.duration, timeSec));
+    this.pauseOffsetSec = clamped;
+    if (this.isPlaying) {
+      await this.play();
+    } else {
+      this.emitTransport();
+    }
+  }
+
+  /**
+   * Starts live microphone / audio interface capture routed into VeludoWorklet.
+   */
+  public async startMic(): Promise<void> {
+    try {
+      this.errorMessage = null;
+      const ctx = await this.ensureAudioContext();
+      this.stopSourceNode();
+      this.isPlaying = false;
+
+      if (this.isMicActive) {
+        return;
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1,
+        },
+      });
+
+      const micSrc = ctx.createMediaStreamSource(stream);
+      micSrc.connect(this.workletNode!);
+
+      this.micStream = stream;
+      this.micSourceNode = micSrc;
+      this.isMicActive = true;
+      this.sourceMode = 'mic';
+      this.sourceLabel = 'Live Microphone / Interface';
+      this.clearVisualHistory();
+      this.emitTransport();
+    } catch (err) {
+      this.errorMessage =
+        err instanceof Error
+          ? `Microphone access failed: ${err.message}`
+          : 'Microphone access denied or unavailable.';
+      this.isMicActive = false;
+      this.emitTransport();
+    }
+  }
+
+  public stopMic(): void {
+    if (this.micSourceNode) {
+      try {
+        this.micSourceNode.disconnect();
+      } catch {
+        // Ignore already disconnected
+      }
+      this.micSourceNode = null;
+    }
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream = null;
+    }
+    if (this.isMicActive) {
+      this.isMicActive = false;
+      this.emitTransport();
+    }
+  }
+
+  /**
+   * Renders the currently loaded buffer offline through the EXACT VeludoEngine DSP core
+   * and triggers a WAV download.
+   */
+  public exportProcessedWav(bitDepth: WavBitDepth = 24): {
+    elapsedMs: number;
+    realtimeFactor: number;
+  } | null {
+    if (!this.monoSourceData || this.monoSourceData.length === 0) {
+      return null;
+    }
+    const sr = this.audioBuffer ? this.audioBuffer.sampleRate : this.getSampleRate();
+    const res = renderOffline(this.monoSourceData, sr, this.params, 512, true);
+    const algoTag = this.params.deltaListen
+      ? 'DELTA'
+      : `Mode${this.params.algorithm}_Amt${Math.round(this.params.amount)}`;
+    const cleanBase = this.sourceLabel
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .slice(0, 32);
+    downloadWav(res.samples, sr, `VELUDO_${cleanBase}_${algoTag}.wav`, bitDepth);
+    return {
+      elapsedMs: res.elapsedMs,
+      realtimeFactor: res.realtimeFactor,
+    };
+  }
+
+  public clearVisualHistory(): void {
+    this.timelineHead = 0;
+    this.timelineLength = 0;
+    this.specHead = 0;
+    this.specCount = 0;
+    for (let c = 0; c < SPECTROGRAM_COLUMNS; c++) {
+      this.specOrigCols[c].fill(-120);
+      this.specProcCols[c].fill(-120);
+      this.specDeltaCols[c].fill(-120);
+    }
+  }
+
+  public dispose(): void {
+    this.stop();
+    if (this.workletNode) {
+      this.workletNode.disconnect();
+      this.workletNode = null;
+    }
+    if (this.ctx) {
+      this.ctx.close().catch(() => {});
+      this.ctx = null;
+    }
+  }
+
+  private stopSourceNode(): void {
+    if (this.sourceNode) {
+      this.sourceNode.onended = null;
+      try {
+        this.sourceNode.stop();
+        this.sourceNode.disconnect();
+      } catch {
+        // Ignore already stopped
+      }
+      this.sourceNode = null;
+    }
+  }
+
+  private handleDiagnosticsMessage(diag: DiagnosticsSnapshot): void {
+    this.latestDiagnostics = diag;
+    this.diagnosticsVersion++;
+
+    // Push into rolling timeline ring buffer (zero allocation)
+    const entry = this.timeline[this.timelineHead];
+    entry.f0 = diag.f0;
+    entry.pitchConfidence = diag.pitchConfidence;
+    entry.voicingConfidence = diag.voicingConfidence;
+    entry.isVoiced = diag.isVoiced;
+    entry.subHarmonicity = diag.subHarmonicity;
+    entry.requestedAmount = diag.requestedAmount;
+    entry.effectiveAlpha = diag.effectiveAlpha;
+    entry.transientProbability = diag.transientProbability;
+
+    this.timelineHead = (this.timelineHead + 1) % TIMELINE_CAPACITY;
+    if (this.timelineLength < TIMELINE_CAPACITY) {
+      this.timelineLength++;
+    }
+
+    // Push into rolling spectrogram ring buffer (resampled linearly over 0..8 kHz)
+    const maxDisplayHz = Math.min(10000, diag.sampleRate * 0.48);
+    const binWidth = diag.sampleRate / diag.fftSize;
+    const origCol = this.specOrigCols[this.specHead];
+    const procCol = this.specProcCols[this.specHead];
+    const deltaCol = this.specDeltaCols[this.specHead];
+
+    for (let r = 0; r < SPECTROGRAM_BINS; r++) {
+      const freq = (r / (SPECTROGRAM_BINS - 1)) * maxDisplayHz;
+      const bin = Math.min(diag.numBins - 1, Math.max(0, Math.round(freq / binWidth)));
+      origCol[r] = diag.originalMagDb[bin];
+      procCol[r] = diag.processedMagDb[bin];
+      deltaCol[r] = diag.deltaMagDb[bin];
+    }
+
+    this.specHead = (this.specHead + 1) % SPECTROGRAM_COLUMNS;
+    if (this.specCount < SPECTROGRAM_COLUMNS) {
+      this.specCount++;
+    }
+  }
+}

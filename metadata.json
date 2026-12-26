@@ -1,0 +1,6 @@
+{
+  "name": "VELUDO — Spectral Vocal Expression Lab",
+  "description": "Experimental real-time spectral DSP laboratory for analyzing and transforming vocal roughness and sub-harmonic expression based on Fabig & Janer (DAFx-04).",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}
