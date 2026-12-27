@@ -15,6 +15,10 @@
  * - Zero object allocations in `detect()` and `evaluateSpectralHarmonics()`.
  */
 
+import { IYinDifferenceBackend, YinBackendMode } from './pitch/YinDifferenceBackend';
+import { YinDifferenceFFT } from './pitch/YinDifferenceFFT';
+import { YinDifferenceReference } from './pitch/YinDifferenceReference';
+
 export const MAX_PITCH_CANDIDATES = 20;
 
 export interface PitchDetectorConfig {
@@ -22,6 +26,7 @@ export interface PitchDetectorConfig {
   fftSize: number;
   minFreqHz?: number;
   maxFreqHz?: number;
+  backend?: YinBackendMode;
 }
 
 export class PitchDetector {
@@ -54,6 +59,9 @@ export class PitchDetector {
   private readonly cmndf: Float64Array;
   private readonly rawMinFreq: Float64Array;
   private readonly rawMinVal: Float64Array;
+  private readonly refBackend: YinDifferenceReference;
+  private readonly fftBackend: YinDifferenceFFT;
+  private activeBackend: IYinDifferenceBackend;
 
   // Pre-allocated scalar scratch for evaluateSpectralHarmonics (zero object return allocation)
   private evalHarmonicScore: number = 0.0;
@@ -102,12 +110,44 @@ export class PitchDetector {
     this.rawMinFreq = new Float64Array(32);
     this.rawMinVal = new Float64Array(32);
 
+    this.refBackend = new YinDifferenceReference(this.fftSize);
+    this.fftBackend = new YinDifferenceFFT(this.fftSize, this.maxBufferLag);
+    this.activeBackend = config.backend === 'optimized' ? this.fftBackend : this.refBackend;
+
     this.candidateFreq = new Float64Array(MAX_PITCH_CANDIDATES);
     this.candidateScore = new Float64Array(MAX_PITCH_CANDIDATES);
     this.candidatePeriodicity = new Float64Array(MAX_PITCH_CANDIDATES);
     this.candidateHarmonicMatch = new Float64Array(MAX_PITCH_CANDIDATES);
 
     this.setFrequencyRange(this.requestedMinFreqHz, this.requestedMaxFreqHz);
+  }
+
+  public get backendMode(): YinBackendMode {
+    return this.activeBackend.mode;
+  }
+
+  public setBackend(mode: YinBackendMode): void {
+    this.activeBackend = mode === 'optimized' ? this.fftBackend : this.refBackend;
+  }
+
+  /**
+   * Read-only diagnostic access to the last computed YIN buffers & active parameters
+   * for mathematical equivalence verification tests.
+   */
+  public getLastDiffBuffer(): Float64Array {
+    return this.diff;
+  }
+
+  public getLastCmndfBuffer(): Float64Array {
+    return this.cmndf;
+  }
+
+  public getActiveLagBounds(): { minLag: number; maxLag: number; yinWindowSize: number } {
+    return {
+      minLag: this.activeMinLag,
+      maxLag: this.activeMaxLag,
+      yinWindowSize: this.activeYinWindowSize,
+    };
   }
 
   /**
@@ -158,6 +198,8 @@ export class PitchDetector {
   public reset(): void {
     this.diff.fill(0);
     this.cmndf.fill(1);
+    this.refBackend.reset();
+    this.fftBackend.reset();
     this.candidateCount = 0;
     this.f0 = 0.0;
     this.confidence = 0.0;
@@ -199,24 +241,8 @@ export class PitchDetector {
     // 2. Compute YIN difference function & CMNDF strictly across [1 .. activeMaxLag]
     const maxLag = this.activeMaxLag;
     const minLag = this.activeMinLag;
-    const W = this.activeYinWindowSize;
-    const diff = this.diff;
     const cmndf = this.cmndf;
-
-    diff[0] = 0.0;
-    cmndf[0] = 1.0;
-
-    let runningSum = 0.0;
-    for (let tau = 1; tau <= maxLag; tau++) {
-      let sum = 0.0;
-      for (let j = 0; j < W; j++) {
-        const d = timeFrame[j] - timeFrame[j + tau];
-        sum += d * d;
-      }
-      diff[tau] = sum;
-      runningSum += sum;
-      cmndf[tau] = runningSum > 1e-18 ? (sum * tau) / runningSum : 1.0;
-    }
+    this.activeBackend.compute(timeFrame, maxLag, this.activeYinWindowSize, this.diff, cmndf);
 
     // 3. Collect local minima of CMNDF sorted by deepest minimum (lowest CMNDF value),
     //    AND track the first two smallest-lag local minima below YIN threshold (0.30)

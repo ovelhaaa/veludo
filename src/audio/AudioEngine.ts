@@ -19,8 +19,13 @@ import {
   TelemetryMode,
 } from '../dsp/engine/Diagnostics';
 import { DEFAULT_PARAMETERS, VeludoParameters } from '../dsp/engine/Parameters';
+import {
+  SCALAR_INDEX,
+  SPECTRAL_OFFSETS,
+  TELEMETRY_MAX_BINS,
+  WorkletDiagnosticsMessage,
+} from '../dsp/engine/TelemetryProtocol';
 import { renderOffline } from './OfflineRenderer';
-import { TELEMETRY_MAX_BINS } from './VeludoWorklet';
 import { downloadWav, WavBitDepth } from './WavExporter';
 import workletUrl from './VeludoWorklet.ts?worker&url';
 
@@ -56,19 +61,7 @@ export const TIMELINE_CAPACITY = 260;
 export const SPECTROGRAM_COLUMNS = 220;
 export const SPECTROGRAM_BINS = 256;
 
-interface PooledDiagMessage {
-  type: 'diagnostics';
-  scalarBuffer: ArrayBuffer;
-  spectralBuffer: ArrayBuffer | null;
-  harmonicPeakCount: number;
-  subHarmonicPeakCount: number;
-  quantumBudgetMs: number;
-  quantumLastMs: number;
-  quantumMaxMs: number;
-  quantumDeadlineExceeded: number;
-  quantumCount: number;
-  droppedVisualFrames: number;
-}
+type PooledDiagMessage = WorkletDiagnosticsMessage;
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -249,10 +242,12 @@ export class AudioEngine {
   public setParameters(partial: Partial<VeludoParameters>): void {
     const isActive = this.isPlaying || this.isMicActive;
     const filtered = { ...partial };
-    // Conservative structural guard: ignore FFT/window changes while transport is active
+    // Conservative structural guard: ignore FFT/window/backend changes while transport is active
     if (isActive) {
       delete filtered.fftSize;
       delete filtered.windowType;
+      delete filtered.pitchBackend;
+      delete filtered.noiseFloorBackend;
     }
     this.params = { ...this.params, ...filtered };
 
@@ -563,62 +558,69 @@ export class AudioEngine {
 
   private handlePooledDiagnostics(msg: PooledDiagMessage): void {
     const sc = new Float64Array(msg.scalarBuffer);
-    const fftSize = sc[2] | 0;
-    const hopSize = sc[3] | 0;
-    const sr = sc[1];
-    const numBins = sc[30] | 0;
+    const fftSize = sc[SCALAR_INDEX.fftSize] | 0;
+    const hopSize = sc[SCALAR_INDEX.hopSize] | 0;
+    const sr = sc[SCALAR_INDEX.sampleRate];
+    const numBins = sc[SCALAR_INDEX.numBins] | 0;
 
     if (
       this.latestDiagnostics.fftSize !== fftSize ||
       this.latestDiagnostics.sampleRate !== sr
     ) {
-      this.latestDiagnostics = createDiagnosticsSnapshot(fftSize || 2048, hopSize || 512, sr || 48000);
+      this.latestDiagnostics = createDiagnosticsSnapshot(
+        fftSize || 2048,
+        hopSize || 512,
+        sr || 48000
+      );
     }
 
     const d = this.latestDiagnostics;
-    d.frameIndex = sc[0];
+    d.frameIndex = sc[SCALAR_INDEX.frameIndex];
     d.sampleRate = sr;
     d.fftSize = fftSize;
     d.hopSize = hopSize;
-    d.f0 = sc[4];
+    d.f0 = sc[SCALAR_INDEX.f0];
     // Main-thread informational musical note formatting (zero worklet string allocation!)
     const note = freqToMusicalNote(d.f0);
     d.noteLabel = note.label;
     d.noteCents = note.cents;
-    d.pitchConfidence = sc[5];
-    d.voicingConfidence = sc[6];
-    d.isVoiced = sc[7] > 0.5;
-    d.octaveAmbiguity = sc[8] > 0.5;
-    d.pitchEffectiveMinHz = sc[9];
-    d.pitchEffectiveMaxHz = sc[10];
-    d.pitchSupportedMinHz = sc[11];
-    d.pitchRangeClamped = sc[12] > 0.5;
-    d.pitchNearBoundary = sc[13] > 0.5;
-    d.subHarmonicity = sc[14];
-    d.shf = sc[15];
-    d.energySubHarmonicity = sc[16];
-    d.harmonicEnergy = sc[17];
-    d.subHarmonicEnergy = sc[18];
-    d.residualEnergy = sc[19];
-    d.excitationSlopeDbPerKhz = sc[20];
-    d.transientProbability = sc[21];
-    d.requestedAmount = sc[22];
-    d.effectiveAlpha = sc[23];
-    d.latencySamples = sc[24];
-    d.latencyMs = sr > 0 ? (sc[24] / sr) * 1000.0 : 0;
-    d.frameProcessTimeMs = sc[25];
-    d.cpuLoadRatio = sc[26];
+    d.pitchConfidence = sc[SCALAR_INDEX.pitchConfidence];
+    d.voicingConfidence = sc[SCALAR_INDEX.voicingConfidence];
+    d.isVoiced = sc[SCALAR_INDEX.isVoiced] > 0.5;
+    d.octaveAmbiguity = sc[SCALAR_INDEX.octaveAmbiguity] > 0.5;
+    d.pitchEffectiveMinHz = sc[SCALAR_INDEX.pitchEffectiveMinHz];
+    d.pitchEffectiveMaxHz = sc[SCALAR_INDEX.pitchEffectiveMaxHz];
+    d.pitchSupportedMinHz = sc[SCALAR_INDEX.pitchSupportedMinHz];
+    d.pitchRangeClamped = sc[SCALAR_INDEX.pitchRangeClamped] > 0.5;
+    d.pitchNearBoundary = sc[SCALAR_INDEX.pitchNearBoundary] > 0.5;
+    d.subHarmonicity = sc[SCALAR_INDEX.subHarmonicity];
+    d.shf = sc[SCALAR_INDEX.shf];
+    d.energySubHarmonicity = sc[SCALAR_INDEX.energySubHarmonicity];
+    d.harmonicEnergy = sc[SCALAR_INDEX.harmonicEnergy];
+    d.subHarmonicEnergy = sc[SCALAR_INDEX.subHarmonicEnergy];
+    d.residualEnergy = sc[SCALAR_INDEX.residualEnergy];
+    d.excitationSlopeDbPerKhz = sc[SCALAR_INDEX.excitationSlopeDbPerKhz];
+    d.transientProbability = sc[SCALAR_INDEX.transientProbability];
+    d.requestedAmount = sc[SCALAR_INDEX.requestedAmount];
+    d.effectiveAlpha = sc[SCALAR_INDEX.effectiveAlpha];
+    d.latencySamples = sc[SCALAR_INDEX.latencySamples];
+    d.latencyMs = sr > 0 ? (sc[SCALAR_INDEX.latencySamples] / sr) * 1000.0 : 0;
+    d.frameProcessTimeMs = sc[SCALAR_INDEX.frameProcessTimeMs];
+    d.cpuLoadRatio = sc[SCALAR_INDEX.cpuLoadRatio];
     const estOver = d.cpuLoadRatio > 0.85;
     d.estimatedOverload = estOver;
     d.overload = estOver;
-    d.inputRmsDb = sc[27];
-    d.outputRmsDb = sc[28];
-    d.levelMatchGainDb = sc[29];
+    d.inputRmsDb = sc[SCALAR_INDEX.inputRmsDb];
+    d.outputRmsDb = sc[SCALAR_INDEX.outputRmsDb];
+    d.levelMatchGainDb = sc[SCALAR_INDEX.levelMatchGainDb];
     d.numBins = numBins;
 
+    d.timingAvailable = Boolean(msg.timingAvailable);
     d.quantumBudgetMs = msg.quantumBudgetMs;
-    d.quantumLastMs = msg.quantumLastMs;
-    d.quantumMaxMs = msg.quantumMaxMs;
+    d.quantumDspMs = msg.timingAvailable ? msg.quantumDspMs : Number.NaN;
+    d.quantumTelemetryMs = msg.timingAvailable ? msg.quantumTelemetryMs : Number.NaN;
+    d.quantumLastMs = msg.timingAvailable ? msg.quantumLastMs : Number.NaN;
+    d.quantumMaxMs = msg.timingAvailable ? msg.quantumMaxMs : Number.NaN;
     d.quantumDeadlineExceededCount = msg.quantumDeadlineExceeded;
     d.quantumTotalCount = msg.quantumCount;
     this.droppedVisualFrames = msg.droppedVisualFrames;
@@ -627,13 +629,13 @@ export class AudioEngine {
     if (msg.spectralBuffer) {
       const sp = new Float32Array(msg.spectralBuffer);
       const copyBins = Math.min(numBins, d.originalMagDb.length, TELEMETRY_MAX_BINS);
-      const offProc = TELEMETRY_MAX_BINS;
-      const offDelta = TELEMETRY_MAX_BINS * 2;
-      const offMask = TELEMETRY_MAX_BINS * 3;
-      const offHFreq = TELEMETRY_MAX_BINS * 4;
-      const offHDb = offHFreq + MAX_DIAG_PEAKS;
-      const offSFreq = offHDb + MAX_DIAG_PEAKS;
-      const offSDb = offSFreq + MAX_DIAG_PEAKS;
+      const offProc = SPECTRAL_OFFSETS.processedMagDb;
+      const offDelta = SPECTRAL_OFFSETS.deltaMagDb;
+      const offMask = SPECTRAL_OFFSETS.spectralMask;
+      const offHFreq = SPECTRAL_OFFSETS.harmonicPeakFreqs;
+      const offHDb = SPECTRAL_OFFSETS.harmonicPeakDb;
+      const offSFreq = SPECTRAL_OFFSETS.subHarmonicPeakFreqs;
+      const offSDb = SPECTRAL_OFFSETS.subHarmonicPeakDb;
 
       for (let k = 0; k < copyBins; k++) {
         d.originalMagDb[k] = sp[k];

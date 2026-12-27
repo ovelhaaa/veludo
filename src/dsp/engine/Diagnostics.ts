@@ -69,8 +69,13 @@ export interface DiagnosticsSnapshot {
   overload: boolean; // Alias preserved for backwards UI compatibility
 
   // Quantum-level timing (128-sample AudioWorklet deadline tracking)
+  // `timingAvailable` is false when high-resolution clock is unavailable in AudioWorkletGlobalScope;
+  // unavailable metrics are reported as NaN rather than masked as 0.
+  timingAvailable: boolean;
   quantumBudgetMs: number;
-  quantumLastMs: number;
+  quantumDspMs: number;
+  quantumTelemetryMs: number;
+  quantumLastMs: number; // Total quantum time (DSP + telemetry emission)
   quantumMaxMs: number;
   quantumDeadlineExceededCount: number;
   quantumTotalCount: number;
@@ -164,9 +169,12 @@ export function createDiagnosticsSnapshot(
     estimatedOverload: false,
     overload: false,
 
+    timingAvailable: false,
     quantumBudgetMs: (128 / sampleRate) * 1000.0,
-    quantumLastMs: 0,
-    quantumMaxMs: 0,
+    quantumDspMs: Number.NaN,
+    quantumTelemetryMs: Number.NaN,
+    quantumLastMs: Number.NaN,
+    quantumMaxMs: Number.NaN,
     quantumDeadlineExceededCount: 0,
     quantumTotalCount: 0,
 

@@ -93,7 +93,9 @@ export class VeludoEngine {
       fftSize,
       hopSize,
       this.sampleRate,
-      this.params.windowType
+      this.params.windowType,
+      this.params.pitchBackend,
+      this.params.noiseFloorBackend
     );
     this.dryDelay = new FixedDelayLine(this.stft.latencySamples);
     this.diagnostics = createDiagnosticsSnapshot(fftSize, hopSize, this.sampleRate);
@@ -209,9 +211,12 @@ export class VeludoEngine {
   public setParameters(partial: Partial<VeludoParameters>, snapSmoothers: boolean = false): boolean {
     const prevFft = this.params.fftSize;
     const prevWin = this.params.windowType;
+    const prevPitchBackend = this.params.pitchBackend;
+    const prevNoiseBackend = this.params.noiseFloorBackend;
 
     const sanitized = sanitizeParameters(partial, this.params);
     let structuralChanged = false;
+    let backendChanged = false;
 
     if (sanitized.fftSize !== prevFft || sanitized.windowType !== prevWin) {
       if (this.structuralLocked) {
@@ -223,10 +228,24 @@ export class VeludoEngine {
       }
     }
 
+    if (
+      sanitized.pitchBackend !== prevPitchBackend ||
+      sanitized.noiseFloorBackend !== prevNoiseBackend
+    ) {
+      if (this.structuralLocked) {
+        sanitized.pitchBackend = prevPitchBackend;
+        sanitized.noiseFloorBackend = prevNoiseBackend;
+      } else {
+        backendChanged = true;
+      }
+    }
+
     this.params = sanitized;
 
     if (structuralChanged) {
       this.rebuildPipeline(this.params.fftSize, this.params.windowType);
+    } else if (backendChanged) {
+      this.processor.setBackends(this.params.pitchBackend, this.params.noiseFloorBackend);
     }
 
     const mixNorm = this.params.mix * 0.01;
@@ -262,8 +281,11 @@ export class VeludoEngine {
     this.quantumDeadlineExceededCount = 0;
     this.quantumTotalCount = 0;
 
-    this.diagnostics.quantumLastMs = 0.0;
-    this.diagnostics.quantumMaxMs = 0.0;
+    this.diagnostics.timingAvailable = false;
+    this.diagnostics.quantumDspMs = Number.NaN;
+    this.diagnostics.quantumTelemetryMs = Number.NaN;
+    this.diagnostics.quantumLastMs = Number.NaN;
+    this.diagnostics.quantumMaxMs = Number.NaN;
     this.diagnostics.quantumDeadlineExceededCount = 0;
     this.diagnostics.quantumTotalCount = 0;
 
@@ -281,7 +303,14 @@ export class VeludoEngine {
       windowType,
       kaiserBeta: 6.0,
     });
-    this.processor = new SweetnessProcessor(fftSize, hopSize, this.sampleRate, windowType);
+    this.processor = new SweetnessProcessor(
+      fftSize,
+      hopSize,
+      this.sampleRate,
+      windowType,
+      this.params.pitchBackend,
+      this.params.noiseFloorBackend
+    );
     this.dryDelay = new FixedDelayLine(this.stft.latencySamples);
     this.diagnostics = createDiagnosticsSnapshot(fftSize, hopSize, this.sampleRate);
     this.dryRmsSq = 0.0;
@@ -375,7 +404,10 @@ export class VeludoEngine {
         this.quantumDeadlineExceededCount++;
       }
 
+      this.diagnostics.timingAvailable = true;
       this.diagnostics.quantumBudgetMs = quantumBudgetMs;
+      this.diagnostics.quantumDspMs = quantumElapsedMs;
+      this.diagnostics.quantumTelemetryMs = 0.0;
       this.diagnostics.quantumLastMs = quantumElapsedMs;
       this.diagnostics.quantumMaxMs = this.quantumMaxMs;
       this.diagnostics.quantumDeadlineExceededCount = this.quantumDeadlineExceededCount;

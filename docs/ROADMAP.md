@@ -1,14 +1,16 @@
 # VELUDO — Roadmap for M2 and Beyond
 
-With **M1** (core algorithms & workbench) and **M1.1** (DSP hardening, real-time telemetry pooling, structural lock, 30 automated tests, benchmark suite, CI workflow, and 8 versioned golden fixtures) completed with bit-exact parity against the M1 baseline, **M2** should prioritize the bottlenecks and experimental questions directly evidenced by M1.1 measurements.
+With **M1** (core algorithms & workbench), **M1.1** (DSP hardening, telemetry pooling, structural lock, golden fixtures, CI), and **M2.1** (CI/worklet smoke hardening, FFT-accelerated YIN, bit-exact sliding noise floor, `4.8×–9.4×` speedups, 38 automated tests, `0.00e+0` Golden Fixture parity, and promotion of optimized backends to default) completed, **M2.2** is now the top priority.
 
 ---
 
-## Phase M2.1 — Real-Time Bottleneck Elimination (Top Measured Priority)
-1. **FFT-Accelerated YIN (`PitchDetector.ts`)**: M1.1 per-module profiling proved that time-domain YIN (`O(W · maxLag)`) consumes **72–77%** of frame time (`1.185 ms` at FFT 2048; `2.956 ms` at FFT 4096). Replacing the difference loop with Wiener–Khinchin FFT autocorrelation will bring FFT 4096 inside the 128-sample `2.667 ms` Web Audio quantum budget.
-2. **Fast Spectral Noise-Floor Estimator (`SpectralPeakDetector.ts`)**: M1.1 profiling showed per-bin sorting consumes **19–25%** of frame time (`1.010 ms` at FFT 4096). Switching to a sliding order-statistic or decimated quantile estimator eliminates the second bottleneck.
+## Phase M2.1 — Real-Time Bottleneck Elimination (**COMPLETED**)
+1. **M1.1.1 CI & Worklet Smoke Hardening (Done):** Reproducible `playwright` devDependency, centralized `telemetrySchema.json`, complete `process()` quantum timing with honest `Clock N/A` handling when Chromium omits `performance.now` in `AudioWorkletGlobalScope`, and two-stage Headless Chromium verification (Stage 1 Offline + Stage 2 real `AudioContext` @ FFT 2048 & 4096).
+2. **FFT-Accelerated YIN (`src/dsp/analysis/pitch/YinDifferenceFFT.ts`) (Done):** Exact 2-real-in-1-complex $O(N \log N)$ FFT cross-correlation + energy prefix sums reduced `PitchDetector` by **`8.3×–17.6×`** with `< 1e-6 cents` pitch parity and `0.00e+0` Golden Fixture RMS difference.
+3. **Bit-Exact Sliding Noise Floor (`src/dsp/analysis/spectral/NoiseFloorOptimized.ts`) (Done):** Parity-split incremental sliding sorted window + lazy peak-only `atan2` + telemetry-aware `log10` reduced `SpectralPeakDetector` by up to **`3.33×`** at FFT 4096 with **bit-exact** (`0.0` ULP) noise floor and exact SHA-256 Golden Fixture parity.
+4. **Result:** FFT 2048 (`48 kHz`) reached `0.416 ms` (`4.83×`, `18.8× RT`, `0%` exceedances); FFT 4096 (`48 kHz`) reached `0.787 ms` (`6.63×`, `19.1× RT`, `0%` exceedances in `scalar`/`off`). Both optimized backends promoted to default while keeping reference backends selectable. See [`M2_1_RESULTS.md`](./M2_1_RESULTS.md).
 
-## Phase M2.2 — Perceptual Validation & Selective Mode B Variant
+## Phase M2.2 — Perceptual Validation & Selective Mode B Variant (Next Priority)
 1. **Real Vocal Corpus Blind A/B Evaluation**: Evaluate Mode A vs Mode B on real monophonic singing recordings (clean jazz, breathy bossa nova, mildly hoarse pop, heavy rock growl, low baritone, high soprano) using VELUDO's level-matched Delta/A-B workflow.
 2. **Sub-Harmonic-Targeted Mode B Variant (`SpectralMask.ts`)**: Preserve M1/M1.1 Mode B as the baseline while adding an optional selective mode that targets classified `PEAK_CLASS_SUB_HARMONIC` peaks directly, mitigating the `-0.30 dB` sideband attenuation observed on 120-cent wide vibrato.
 3. **Adaptive / Multi-Resolution STFT Investigation**: Evaluate dual-resolution STFT (longer window below 1.5 kHz for low-register growl separation; shorter window above 1.5 kHz for vibrato & sibilants).

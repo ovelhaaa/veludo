@@ -18,9 +18,11 @@ import {
   PEAK_CLASS_SUB_HARMONIC,
 } from '../analysis/HarmonicClassifier';
 import { PitchDetector } from '../analysis/PitchDetector';
+import { YinBackendMode } from '../analysis/pitch/YinDifferenceBackend';
 import { PitchTracker } from '../analysis/PitchTracker';
 import { RoughnessEstimator } from '../analysis/RoughnessEstimator';
 import { SpectralPeakDetector } from '../analysis/SpectralPeakDetector';
+import { NoiseFloorBackendMode } from '../analysis/spectral/NoiseFloorBackend';
 import { TransientDetector } from '../analysis/TransientDetector';
 import { VoicingDetector } from '../analysis/VoicingDetector';
 import { WindowSpectrumLUT, WindowType } from '../core/WindowFunctions';
@@ -90,7 +92,9 @@ export class SweetnessProcessor {
     fftSize: number,
     hopSize: number,
     sampleRate: number,
-    windowType: WindowType
+    windowType: WindowType,
+    pitchBackend: YinBackendMode = 'reference',
+    noiseFloorBackend: NoiseFloorBackendMode = 'reference'
   ) {
     this.fftSize = fftSize;
     this.hopSize = hopSize;
@@ -100,8 +104,8 @@ export class SweetnessProcessor {
     const mainLobeBins = windowType === 'kaiser' ? 3.5 : 2.2;
     const renderLobeHalf = windowType === 'kaiser' ? 4 : 3;
 
-    this.peakDetector = new SpectralPeakDetector(fftSize, sampleRate);
-    this.pitchDetector = new PitchDetector({ sampleRate, fftSize });
+    this.peakDetector = new SpectralPeakDetector(fftSize, sampleRate, noiseFloorBackend);
+    this.pitchDetector = new PitchDetector({ sampleRate, fftSize, backend: pitchBackend });
     this.pitchTracker = new PitchTracker();
     this.voicingDetector = new VoicingDetector(fftSize, sampleRate);
     this.harmonicClassifier = new HarmonicClassifier(fftSize, sampleRate, mainLobeBins);
@@ -116,6 +120,14 @@ export class SweetnessProcessor {
     this.origRe = new Float64Array(this.numBins);
     this.origIm = new Float64Array(this.numBins);
     this.appliedGainView = new Float64Array(this.numBins).fill(1.0);
+  }
+
+  public setBackends(
+    pitchBackend: YinBackendMode,
+    noiseFloorBackend: NoiseFloorBackendMode
+  ): void {
+    this.pitchDetector.setBackend(pitchBackend);
+    this.peakDetector.setBackend(noiseFloorBackend);
   }
 
   public reset(): void {
@@ -183,7 +195,7 @@ export class SweetnessProcessor {
 
     // 1. Spectral Peak & Noise Floor Analysis
     let tMark = prof ? hiResNowMs() : 0;
-    this.peakDetector.analyze(specRe, specIm);
+    this.peakDetector.analyze(specRe, specIm, telemetryMode === 'full');
     if (prof) {
       const tNext = hiResNowMs();
       this.lastModuleTimings.peaks = tNext - tMark;

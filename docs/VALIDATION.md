@@ -57,31 +57,35 @@ Measured on 1.5 s synthetic test signals (`f0 = 220 Hz`, `subHarmonicLevel = 0.4
 - **Mode A** achieves deeper absolute attenuation of stationary artificial sub-harmonics (`+16.8 to +18.3 dB` deeper than Mode B at maximum settings) because inter-harmonic bins outside the rendered window main lobes are synthesized as exact zero before residual restoration.
 - **Mode B** exhibits marginally lower primary-harmonic perturbation in complex signals with rapid vibrato or slight inharmonicity, preserves original phase everywhere (`Y[k] = X[k] * G[k]`), and avoids any sinusoidal re-synthesis discontinuity when harmonic peaks drop out or cross bin boundaries.
 
-### 2.3 Real-Time Throughput & 128-Sample Quantum Deadlines (M1.1 Measured via `npm run benchmark`)
+### 2.3 Real-Time Throughput & 128-Sample Quantum Deadlines (M2.1 Measured via `npm run benchmark:full`)
 
-Measured on `formant_vowel` (2.0 s @ 48 kHz, Node v22 / V8 — software timings, NOT measured hardware dropouts):
+Measured on `formant_vowel` (2.0 s @ 48 kHz, Node v22 / V8 — software timings, NOT measured hardware dropouts; `O/O` default vs `R/R` M1.1 baseline):
 
-| FFT Size | Hop Size | Hop Budget (ms) | Mean Frame (Mode B) | RT Factor | 128-q Budget | 128-q P95 | 128-q Deadline Exceedances |
+| FFT Size | Hop Size | Hop Budget (ms) | Mean Frame (`R/R` → `O/O`) | RT Factor (`R/R` → `O/O`) | 128-q Budget | 128-q P95 (`O/O`) | 128-q Exceedances (`R/R` → `O/O`) |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| `1024` | `256` | `5.33 ms` | `0.510 ms` | `9.18×` | `2.667 ms` | `0.802 ms` | `2 / 750 (0.3%)` |
-| `2048` | `512` | `10.67 ms` | `1.541 ms` | `6.28×` | `2.667 ms` | `1.818 ms` | `3 / 750 (0.4%)` |
-| `4096` | `1024` | `21.33 ms` | `4.089 ms` | `4.87×` | `2.667 ms` | `4.712 ms` | **`93 / 750 (12.4%)`** |
+| `1024` | `256` | `5.33 ms` | `0.565 → 0.213 ms` (**2.66×**) | `8.41× → 18.84×` | `2.667 ms` | `0.528 ms` | `2/750 → 1/750 (0.13%)` |
+| `2048` | `512` | `10.67 ms` | `2.009 → 0.416 ms` (**4.83×**) | `4.93× → 18.75×` | `2.667 ms` | `0.640 ms` | `27/750 → 0/750 (0.00%)` |
+| `4096` | `1024` | `21.33 ms` | `5.215 → 0.787 ms` (**6.63×**) | `3.85× → 19.08×` | `2.667 ms` | `1.164 ms` (`1.027` scalar) | `93/750 → 1/750 full / 0/750 scalar` |
 
-> **M1.1 Correction to M1 Throughput Claim:** Although FFT 4096 sustains `4.87×` average real-time throughput over the 21.33 ms hop interval, Web Audio schedules work in 128-sample (`2.667 ms`) quanta. Because synchronous STFT frame execution takes `~4.09 ms` every 8th quantum, **FFT 4096 exceeds the 128-sample quantum deadline on every hop** and is therefore recommended for offline rendering until M2 introduces FFT-accelerated YIN.
+> **M2.1 Update:** Replacing direct YIN with FFT cross-correlation and insertion-sort noise floor with a bit-exact sliding sorted window eliminated the M1.1 FFT 4096 deadline bottleneck (`93/750` -> `0/750` in `scalar`/`off`, `1/750` in `full` at 48 kHz). FFT 2048 remains the recommended real-time default (`0%` exceedances across 44.1/48/96 kHz).
 
-### 2.4 Expanded M1.1 Verification Suites
+### 2.4 Expanded M1.1 & M2.1 Verification Suites (6 Files / 38 Tests)
 
-In addition to the 15 original M1 acceptance tests (`src/tests/dsp.test.ts`, preserved unchanged), M1.1 adds:
+In addition to the 15 original M1 acceptance tests (`src/tests/dsp.test.ts`, preserved unchanged), VELUDO runs:
 - `src/tests/hardening.test.ts` (**14 tests**): `PitchTracker` circular reset & non-finite stress tests; `PitchDetector` requested/supported/effective bounds across 55–1760 Hz & 44.1/48/96 kHz; missing fundamental & octave-jump/pause recovery; telemetry mode bit-invariance; repeated A↔B mask isolation; conservative structural lock; individual (non-aggregated) partial deltas; Mode B wide-vibrato & breath audit; and dedicated Clean Signal Transparency suite.
-- `src/tests/golden.test.ts` (**1 suite / 8 fixtures**): Bit-exact SHA-256 parity across 8 committed golden fixtures (`fixtures/golden/`).
+- `src/tests/golden.test.ts` (**1 suite / 8 frozen fixtures**): Bit-exact SHA-256 parity across 8 untouched M1.1 golden fixtures (`fixtures/golden/`).
+- `src/tests/yin-fft.test.ts` (**3 tests**): Machine-precision `d(tau)` / `cmndf(tau)` parity, identical local minima/candidates/tracker trajectories across vocal signal classes, glissando, and 44.1/48/96 kHz.
+- `src/tests/noise-floor.test.ts` (**2 tests**): Bit-exact (`0.0` ULP) 25th-percentile noise floor parity across 7 SR/FFT configs and edge spectra, plus downstream harmonic/roughness/EAC parity.
+- `src/tests/backend-matrix.test.ts` (**3 tests**): Full 4-way backend matrix (`R/R`, `O/R`, `R/O`, `O/O`) against all 8 frozen Golden Fixtures (`0.00e+0` RMS diff), Mode A & B partial preservation, multi-block/multi-SR/telemetry invariance, and `structuralLock`.
+- `scripts/worklet-smoke.mjs` (Headless Chromium): Stage 1 (`OfflineAudioContext` DSP & IPC buffer-return round-trips) + Stage 2 (real `AudioContext` sustained streaming @ 48 kHz for FFT 2048 & FFT 4096).
 
-Full M1 vs M1.1 comparison tables and per-module profiling are documented in [`M1_1_RESULTS.md`](./M1_1_RESULTS.md) and [`GOLDEN_FIXTURES.md`](./GOLDEN_FIXTURES.md).
+Full M1.1 and M2.1 benchmark tables and mathematical derivations are documented in [`M1_1_RESULTS.md`](./M1_1_RESULTS.md), [`M2_1_RESULTS.md`](./M2_1_RESULTS.md), [`YIN_FFT_DERIVATION.md`](./YIN_FFT_DERIVATION.md), [`NOISE_FLOOR_OPTIMIZATION.md`](./NOISE_FLOOR_OPTIMIZATION.md), and [`GOLDEN_FIXTURES.md`](./GOLDEN_FIXTURES.md).
 
 ---
 
 ## 3. Known Limitations & Open Problems
 
-1. **FFT 4096 Real-Time 128-Sample Quantum Deadline**: Exceeds the `2.667 ms` budget on every hop quantum due to `O(W · maxLag)` YIN (`72.3%`) and median noise floor (`24.7%`).
+1. **High-Rate / Micro-Buffer FFT 4096 in JS/V8**: While M2.1 makes FFT 4096 viable for soft real-time at 44.1/48 kHz (`128`-sample quantum), 96 kHz (`1.333 ms` budget) and 64-sample buffers (`1.333 ms` budget) still show occasional exceedances (`0.6%–1.9%`) in JS/V8 and await the C++20 native port. Additionally, Chromium omits `performance.now` inside `AudioWorkletGlobalScope`.
 2. **Low-Bass Clamping at FFT 1024**: At 48 kHz / FFT 1024, `supportedMinFreqHz ≈ 75.7 Hz` (`151.4 Hz` at 96 kHz). Now transparently clamped and surfaced in `DiagnosticsBar`.
 3. **Extreme Low-Pitch Growl (`F0 < 100 Hz` with Strong FM/Sub-Harmonics)**: Consistent with Fabig & Janer Section 6, harmonic spacing (`< 100 Hz`) approaches the Kaiser-Bessel main-lobe width at `FFT = 2048`.
 4. **Severe Period Doubling Where Sub-Harmonics Exceed Primary Harmonics (`subLevel > 0.85`)**: The acoustic stimulus becomes genuinely ambiguous with an octave-lower fundamental.

@@ -31,6 +31,9 @@ interface ReadoutState {
   frameProcessTimeMs: number;
   cpuLoadRatio: number;
   estimatedOverload: boolean;
+  timingAvailable: boolean;
+  quantumDspMs: number;
+  quantumTelemetryMs: number;
   quantumMaxMs: number;
   quantumBudgetMs: number;
   quantumDeadlineExceededCount: number;
@@ -62,6 +65,9 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
       frameProcessTimeMs: init.frameProcessTimeMs,
       cpuLoadRatio: init.cpuLoadRatio,
       estimatedOverload: init.estimatedOverload,
+      timingAvailable: init.timingAvailable,
+      quantumDspMs: init.quantumDspMs,
+      quantumTelemetryMs: init.quantumTelemetryMs,
       quantumMaxMs: init.quantumMaxMs,
       quantumBudgetMs: init.quantumBudgetMs,
       quantumDeadlineExceededCount: init.quantumDeadlineExceededCount,
@@ -94,6 +100,9 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
         frameProcessTimeMs: cur.frameProcessTimeMs,
         cpuLoadRatio: cur.cpuLoadRatio,
         estimatedOverload: cur.estimatedOverload,
+        timingAvailable: cur.timingAvailable,
+        quantumDspMs: cur.quantumDspMs,
+        quantumTelemetryMs: cur.quantumTelemetryMs,
         quantumMaxMs: cur.quantumMaxMs,
         quantumBudgetMs: cur.quantumBudgetMs,
         quantumDeadlineExceededCount: cur.quantumDeadlineExceededCount,
@@ -212,7 +221,7 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
                 : 'text-[#1A1C1E]'
             }`}
           >
-            {d.frameProcessTimeMs.toFixed(2)}
+            {Number.isFinite(d.frameProcessTimeMs) ? d.frameProcessTimeMs.toFixed(2) : '—'}
           </span>
           <span className="font-mono text-[10px] text-[#666B73]">ms</span>
         </div>
@@ -220,9 +229,11 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
           className="font-mono tabular-nums text-[10px] text-[#5B6068] mt-0.5"
           title="Software timing estimate vs quantum budget (not a measured hardware dropout)"
         >
-          {d.quantumDeadlineExceededCount > 0
-            ? `Q>${d.quantumBudgetMs.toFixed(1)}ms: ${d.quantumDeadlineExceededCount}`
-            : `${(d.cpuLoadRatio * 100).toFixed(1)}% hop`}
+          {!d.timingAvailable
+            ? 'Clock N/A'
+            : d.quantumDeadlineExceededCount > 0
+              ? `Q>${d.quantumBudgetMs.toFixed(1)}ms: ${d.quantumDeadlineExceededCount}`
+              : `${(d.cpuLoadRatio * 100).toFixed(1)}% · Qmax ${Number.isFinite(d.quantumMaxMs) ? d.quantumMaxMs.toFixed(2) : '—'}ms`}
         </div>
       </div>
     </div>

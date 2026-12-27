@@ -77,11 +77,15 @@ describe('M1.1 — Versioned Golden Fixtures Parity (Section 14)', () => {
       expect(sha256Float32(storedInput)).toBe(fixture.inputSha256);
       expect(sha256Float32(regenerated.samples)).toBe(fixture.inputSha256);
 
-      // 2. Process decoded input through VeludoEngine via renderOffline
+      // 2. Process decoded input through VeludoEngine Reference/Reference baseline
       const rendered = renderOffline(
         storedInput,
         fixture.sampleRate,
-        fixture.params,
+        {
+          ...fixture.params,
+          pitchBackend: 'reference',
+          noiseFloorBackend: 'reference',
+        },
         fixture.blockSize,
         fixture.compensateLatency
       );

@@ -1,9 +1,19 @@
 /**
  * Spectral Peak Detector with parabolic log-magnitude interpolation,
- * peak bandwidth estimation, and local spectral noise floor estimation.
+ * peak bandwidth estimation, and pluggable local spectral noise floor estimation.
  *
- * All buffers are pre-allocated TypedArrays (zero hot-path allocations).
+ * M2.1 Optimization (Section 8):
+ * - Separates local 25th-percentile noise floor estimation into pluggable backends:
+ *   `NoiseFloorReference` (original M1.1 insertion sort) and `NoiseFloorOptimized`
+ *   (bit-exact incremental sliding sorted window).
+ * - In `'optimized'` mode, defers `Math.atan2` phase calculation to detected peak bins only
+ *   (no downstream DSP module consumes full-spectrum `phase[]`; `peakPhase[]` remains bit-exact).
+ * - All buffers remain pre-allocated TypedArrays (zero hot-path allocations).
  */
+
+import { INoiseFloorBackend, NoiseFloorBackendMode } from './spectral/NoiseFloorBackend';
+import { NoiseFloorOptimized } from './spectral/NoiseFloorOptimized';
+import { NoiseFloorReference } from './spectral/NoiseFloorReference';
 
 export const MAX_SPECTRAL_PEAKS = 256;
 
@@ -12,6 +22,7 @@ export class SpectralPeakDetector {
   public readonly fftSize: number;
   public readonly sampleRate: number;
   public readonly binWidthHz: number;
+  public readonly floorHalfWidth: number;
 
   // Per-bin pre-allocated spectral views
   public readonly magnitude: Float64Array;
@@ -30,11 +41,15 @@ export class SpectralPeakDetector {
   public readonly peakBandwidthBins: Float64Array;
   public readonly peakProminenceDb: Float64Array;
 
-  // Scratch ring for local noise floor sorting (small fixed window)
-  private readonly floorWindow: Float64Array;
-  private readonly floorHalfWidth: number;
+  private readonly refBackend: NoiseFloorReference;
+  private readonly optBackend: NoiseFloorOptimized;
+  private activeBackend: INoiseFloorBackend;
 
-  constructor(fftSize: number, sampleRate: number) {
+  constructor(
+    fftSize: number,
+    sampleRate: number,
+    noiseFloorBackend: NoiseFloorBackendMode = 'reference'
+  ) {
     this.fftSize = fftSize;
     this.sampleRate = sampleRate;
     this.numBins = (fftSize >>> 1) + 1;
@@ -56,7 +71,17 @@ export class SpectralPeakDetector {
 
     // ~150-200 Hz half-window for local noise floor estimation
     this.floorHalfWidth = Math.max(6, Math.min(18, Math.round(180 / this.binWidthHz)));
-    this.floorWindow = new Float64Array(this.floorHalfWidth * 2 + 1);
+    this.refBackend = new NoiseFloorReference(this.numBins, this.floorHalfWidth);
+    this.optBackend = new NoiseFloorOptimized(this.numBins, this.floorHalfWidth);
+    this.activeBackend = noiseFloorBackend === 'optimized' ? this.optBackend : this.refBackend;
+  }
+
+  public get backendMode(): NoiseFloorBackendMode {
+    return this.activeBackend.mode;
+  }
+
+  public setBackend(mode: NoiseFloorBackendMode): void {
+    this.activeBackend = mode === 'optimized' ? this.optBackend : this.refBackend;
   }
 
   public reset(): void {
@@ -64,35 +89,72 @@ export class SpectralPeakDetector {
     this.logMagDb.fill(-120);
     this.phase.fill(0);
     this.noiseFloor.fill(0);
+    this.refBackend.reset();
+    this.optBackend.reset();
     this.count = 0;
   }
 
   /**
-   * Computes magnitude, dB magnitude, phase, local noise floor, and local maxima peaks.
+   * Computes magnitude, dB magnitude, local noise floor, and local maxima peaks.
+   * When `computeFullLogDb` is false in `'optimized'` mode, `logMagDb` is computed only at
+   * peak triplets `[k-1, k, k+1]`, preserving bit-exact peak interpolation while avoiding
+   * unused per-bin `Math.log10` calls during scalar/off telemetry.
    */
-  public analyze(specRe: Float64Array, specIm: Float64Array): void {
+  public analyze(
+    specRe: Float64Array,
+    specIm: Float64Array,
+    computeFullLogDb: boolean = true
+  ): void {
     const numBins = this.numBins;
     const mag = this.magnitude;
     const logDb = this.logMagDb;
     const phase = this.phase;
+    const isOptimized = this.activeBackend.mode === 'optimized';
 
     const invScale = 2.0 / this.fftSize;
     let maxMag = 0.0;
 
-    for (let k = 0; k < numBins; k++) {
-      const re = specRe[k];
-      const im = specIm[k];
-      const m = Math.sqrt(re * re + im * im);
-      mag[k] = m;
-      if (m > maxMag) {
-        maxMag = m;
+    if (isOptimized) {
+      if (computeFullLogDb) {
+        for (let k = 0; k < numBins; k++) {
+          const re = specRe[k];
+          const im = specIm[k];
+          const m = Math.sqrt(re * re + im * im);
+          mag[k] = m;
+          if (m > maxMag) {
+            maxMag = m;
+          }
+          const normM = m * invScale;
+          logDb[k] = normM > 1e-7 ? 20.0 * Math.log10(normM) : -140.0;
+        }
+      } else {
+        for (let k = 0; k < numBins; k++) {
+          const re = specRe[k];
+          const im = specIm[k];
+          const m = Math.sqrt(re * re + im * im);
+          mag[k] = m;
+          if (m > maxMag) {
+            maxMag = m;
+          }
+        }
       }
-      const normM = m * invScale;
-      logDb[k] = normM > 1e-7 ? 20.0 * Math.log10(normM) : -140.0;
-      phase[k] = Math.atan2(im, re);
+    } else {
+      // Exact M1.1 reference pass
+      for (let k = 0; k < numBins; k++) {
+        const re = specRe[k];
+        const im = specIm[k];
+        const m = Math.sqrt(re * re + im * im);
+        mag[k] = m;
+        if (m > maxMag) {
+          maxMag = m;
+        }
+        const normM = m * invScale;
+        logDb[k] = normM > 1e-7 ? 20.0 * Math.log10(normM) : -140.0;
+        phase[k] = Math.atan2(im, re);
+      }
     }
 
-    this.estimateNoiseFloor();
+    this.activeBackend.estimate(mag, this.noiseFloor);
 
     // Dynamic peak threshold: ignore numerical floor and ultra-quiet artifacts
     const absMinMag = Math.max(maxMag * 1e-4, 1e-6 * this.fftSize);
@@ -101,6 +163,7 @@ export class SpectralPeakDetector {
 
     let count = 0;
     const maxBin = numBins - 2;
+    const lazyLog = isOptimized && !computeFullLogDb;
 
     for (let k = 2; k <= maxBin && count < MAX_SPECTRAL_PEAKS; k++) {
       const mk = mag[k];
@@ -111,15 +174,28 @@ export class SpectralPeakDetector {
       const mNext = mag[k + 1];
 
       if (mk > mPrev && mk >= mNext) {
-        // Parabolic interpolation on log-magnitude spectrum
-        const lPrev = logDb[k - 1];
-        const lCurr = logDb[k];
-        const lNext = logDb[k + 1];
+        // Parabolic interpolation on log-magnitude spectrum (bit-exact Math.log10)
+        let lPrev: number;
+        let lCurr: number;
+        let lNext: number;
+        if (lazyLog) {
+          const nPrev = mPrev * invScale;
+          const nCurr = mk * invScale;
+          const nNext = mNext * invScale;
+          lPrev = nPrev > 1e-7 ? 20.0 * Math.log10(nPrev) : -140.0;
+          lCurr = nCurr > 1e-7 ? 20.0 * Math.log10(nCurr) : -140.0;
+          lNext = nNext > 1e-7 ? 20.0 * Math.log10(nNext) : -140.0;
+          logDb[k] = lCurr;
+        } else {
+          lPrev = logDb[k - 1];
+          lCurr = logDb[k];
+          lNext = logDb[k + 1];
+        }
         const denom = lPrev - 2.0 * lCurr + lNext;
         let delta = 0.0;
         let interpDb = lCurr;
         if (denom < -1e-9) {
-          delta = 0.5 * (lPrev - lNext) / denom;
+          delta = (0.5 * (lPrev - lNext)) / denom;
           if (delta > 0.5) delta = 0.5;
           if (delta < -0.5) delta = -0.5;
           interpDb = lCurr - 0.25 * (lPrev - lNext) * delta;
@@ -161,12 +237,17 @@ export class SpectralPeakDetector {
         const promDb =
           nf > 1e-12 ? 20.0 * Math.log10((mk + 1e-12) / (nf + 1e-12)) : 60.0;
 
+        const peakPh = isOptimized ? Math.atan2(specIm[k], specRe[k]) : phase[k];
+        if (isOptimized) {
+          phase[k] = peakPh;
+        }
+
         this.peakBin[count] = k;
         this.peakInterpBin[count] = interpBin;
         this.peakFreq[count] = freq;
         this.peakMag[count] = interpMag;
         this.peakLogMagDb[count] = interpDb;
-        this.peakPhase[count] = phase[k];
+        this.peakPhase[count] = peakPh;
         this.peakBandwidthBins[count] = leftDist + rightDist;
         this.peakProminenceDb[count] = promDb;
         count++;
@@ -174,48 +255,5 @@ export class SpectralPeakDetector {
     }
 
     this.count = count;
-  }
-
-  /**
-   * Estimates local broadband noise floor per bin using the 25th percentile
-   * of magnitudes in a sliding spectral neighborhood (robust against tonal peaks).
-   */
-  private estimateNoiseFloor(): void {
-    const numBins = this.numBins;
-    const mag = this.magnitude;
-    const floor = this.noiseFloor;
-    const hw = this.floorHalfWidth;
-    const win = this.floorWindow;
-
-    // Stride-2 estimation + linear interpolation keeps O(N * hw) ultra-fast in AudioWorklet
-    for (let k = 0; k < numBins; k += 2) {
-      const start = k - hw < 1 ? 1 : k - hw;
-      const end = k + hw >= numBins ? numBins - 1 : k + hw;
-      let len = 0;
-      for (let j = start; j <= end; j++) {
-        win[len++] = mag[j];
-      }
-      // Insertion sort on tiny array (len <= 37, zero allocation)
-      for (let i = 1; i < len; i++) {
-        const val = win[i];
-        let j = i - 1;
-        while (j >= 0 && win[j] > val) {
-          win[j + 1] = win[j];
-          j--;
-        }
-        win[j + 1] = val;
-      }
-      // 25th percentile represents diffuse noise floor while ignoring tonal peaks
-      const qIdx = Math.floor(len * 0.25);
-      floor[k] = win[qIdx];
-    }
-
-    // Fill odd bins by averaging neighbors
-    for (let k = 1; k < numBins - 1; k += 2) {
-      floor[k] = 0.5 * (floor[k - 1] + floor[k + 1]);
-    }
-    if ((numBins & 1) === 0 && numBins >= 2) {
-      floor[numBins - 1] = floor[numBins - 2];
-    }
   }
 }

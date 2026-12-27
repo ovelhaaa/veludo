@@ -25,7 +25,7 @@ This document explicitly distinguishes **scientific formulations from the paper*
 - **M1 / M1.1 Reinterpretation (Hybrid Time-Frequency Multi-Cue Detector)**:
   - Pure spectral-peak pitch detectors can struggle on strong formants or low-SNR voices, while pure time-domain YIN locks onto $f_0/2$ or $f_0/3$ under vocal fold period doubling or period tripling.
   - VELUDO combines:
-    1. **YIN CMNDF** ($d'(\tau)$) with parabolic lag interpolation and explicit separation of **requested**, **supported** (`sampleRate / floor(fftSize * 0.62)`), and **effective** F0 ranges. Buffers are pre-allocated to `maxBufferLag + 2`, allowing zero-allocation dynamic `setFrequencyRange(minHz, maxHz)` updates at runtime (`50 Hz – 2000 Hz`). When `< 1.85` periods fit within `fftSize`, confidence is smoothly attenuated and `nearBoundaryWarning` is raised.
+    1. **YIN CMNDF** ($d'(\tau)$) with parabolic lag interpolation and explicit separation of **requested**, **supported** (`sampleRate / floor(fftSize * 0.62)`), and **effective** F0 ranges. Buffers are pre-allocated to `maxBufferLag + 2`, allowing zero-allocation dynamic `setFrequencyRange(minHz, maxHz)` updates at runtime (`50 Hz – 2000 Hz`). When `< 1.85` periods fit within `fftSize`, confidence is smoothly attenuated and `nearBoundaryWarning` is raised. Since M2.1, the difference function $d(\tau)$ supports pluggable backends: `reference` (direct $O(W \cdot L)$) and `optimized` (default; exact 2-real-in-1-complex $O(N \log N)$ FFT cross-correlation with energy prefix sums and zero-energy/cancellation guards — see [`YIN_FFT_DERIVATION.md`](./YIN_FFT_DERIVATION.md)).
     2. **Multi-Candidate Generation (M1.1 Hardened)**: Seeds the candidate pool with the **first two smallest-lag local minima below YIN threshold (`0.30`)** (preventing high-register 96 kHz fundamentals from being crowded out by multi-period integer-lag aliases), followed by the global minimum and top deepest local minima plus their explicit $2\times$, $3\times$, and $0.5\times$ multiples.
     3. **Formant-Invariant Spectral Asymmetry Scoring**:
        - Local odd-to-even envelope ratio $\rho_2$: compares odd partials $(2k-1)f_c$ against bracketing even partials $(2k-2)f_c, 2k f_c$. Penalizes $f_0/2$ period-doubling aliases even under strong vocal formant tilt.
@@ -42,6 +42,7 @@ This document explicitly distinguishes **scientific formulations from the paper*
     1. `HARMONIC`: Primary harmonic partial within an adaptive tolerance scaled by $f_0$, FFT bin width $f_s / N$, harmonic order, and user `Harmonic Tolerance` (strictly capped below $0.28 f_0$ so $f_0/3$ partials cannot be captured).
     2. `SUB_HARMONIC`: Tonal inter-harmonic peak inside `[bandLowHz, bandHighHz]` exhibiting narrow bandwidth and prominence $\ge 5.5\text{ dB}$ above the local 25th-percentile spectral noise floor.
     3. `RESIDUAL`: Low-prominence diffuse noise peaks, broad aperiodic energy, or out-of-band/unvoiced peaks.
+  - **M2.1 Local Noise-Floor Backend**: The local 25th-percentile spectral noise floor (`SpectralPeakDetector.ts`) supports `reference` (per-bin insertion sort) and `optimized` (default; bit-exact parity-split incremental sliding sorted window with deferred peak-only `Math.atan2` and telemetry-aware lazy `Math.log10` — see [`NOISE_FLOOR_OPTIMIZATION.md`](./NOISE_FLOOR_OPTIMIZATION.md)).
 
 ## 4. Roughness Estimators
 

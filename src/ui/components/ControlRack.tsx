@@ -423,6 +423,101 @@ export const ControlRack: React.FC<ControlRackProps> = ({
               </div>
             </div>
 
+            {/* Experimental DSP Backends (M2.1 Section 15) */}
+            <div className="flex flex-col gap-2 pt-1 border-t border-[#32363C]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-medium text-[#9EA2A8]">
+                  DSP Analysis Backends
+                </span>
+                <button
+                  type="button"
+                  disabled={isTransportActive}
+                  onClick={() =>
+                    onChangeParams({
+                      pitchBackend: DEFAULT_PARAMETERS.pitchBackend,
+                      noiseFloorBackend: DEFAULT_PARAMETERS.noiseFloorBackend,
+                    })
+                  }
+                  title={
+                    isTransportActive
+                      ? 'Stop transport to reset DSP backends'
+                      : 'Reset Pitch and Noise Floor backends to defaults'
+                  }
+                  className={`text-[9.5px] font-mono text-[#9EA2A8] hover:text-[#F2F1ED] transition-colors ${
+                    isTransportActive ? 'opacity-40 cursor-not-allowed' : ''
+                  }`}
+                >
+                  Reset Backends
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-mono text-[#8A8F98]">Pitch (YIN)</span>
+                  <div className="grid grid-cols-2 gap-0.5 bg-[#1A1C1F] p-0.5 border border-[#32363C] rounded-[2px]">
+                    <button
+                      type="button"
+                      disabled={isTransportActive}
+                      onClick={() => onChangeParams({ pitchBackend: 'reference' })}
+                      className={`py-1 text-[10px] font-mono rounded-[1px] ${
+                        params.pitchBackend === 'reference'
+                          ? 'bg-[#34383F] text-[#F2F1ED] font-semibold'
+                          : 'text-[#8A8F98]'
+                      } ${isTransportActive ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    >
+                      Ref
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isTransportActive}
+                      onClick={() => onChangeParams({ pitchBackend: 'optimized' })}
+                      className={`py-1 text-[10px] font-mono rounded-[1px] ${
+                        params.pitchBackend === 'optimized'
+                          ? 'bg-[#D9531E] text-[#FFFFFF] font-semibold'
+                          : 'text-[#8A8F98]'
+                      } ${isTransportActive ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    >
+                      Opt
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-mono text-[#8A8F98]">Noise Floor</span>
+                  <div className="grid grid-cols-2 gap-0.5 bg-[#1A1C1F] p-0.5 border border-[#32363C] rounded-[2px]">
+                    <button
+                      type="button"
+                      disabled={isTransportActive}
+                      onClick={() => onChangeParams({ noiseFloorBackend: 'reference' })}
+                      className={`py-1 text-[10px] font-mono rounded-[1px] ${
+                        params.noiseFloorBackend === 'reference'
+                          ? 'bg-[#34383F] text-[#F2F1ED] font-semibold'
+                          : 'text-[#8A8F98]'
+                      } ${isTransportActive ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    >
+                      Ref
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isTransportActive}
+                      onClick={() => onChangeParams({ noiseFloorBackend: 'optimized' })}
+                      className={`py-1 text-[10px] font-mono rounded-[1px] ${
+                        params.noiseFloorBackend === 'optimized'
+                          ? 'bg-[#D9531E] text-[#FFFFFF] font-semibold'
+                          : 'text-[#8A8F98]'
+                      } ${isTransportActive ? 'opacity-50 cursor-not-allowed' : ''}`}
+                    >
+                      Opt
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-[9.5px] font-mono text-[#8A8F98]">
+                <span>
+                  Active: Mode {params.algorithm} · YIN {params.pitchBackend === 'optimized' ? 'FFT' : 'Ref'} · NF{' '}
+                  {params.noiseFloorBackend === 'optimized' ? 'Slide' : 'Ref'}
+                </span>
+              </div>
+            </div>
+
             {/* Worklet Telemetry Mode */}
             <div className="flex flex-col gap-1">
               <span className="text-[10.5px] font-medium text-[#9EA2A8]">

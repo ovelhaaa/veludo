@@ -3,7 +3,9 @@
  * All defaults are experimental starting points per M1 Section 11.
  */
 
+import { YinBackendMode } from '../analysis/pitch/YinDifferenceBackend';
 import { RoughnessMetricMode } from '../analysis/RoughnessEstimator';
+import { NoiseFloorBackendMode } from '../analysis/spectral/NoiseFloorBackend';
 import { SupportedFFTSize } from '../core/STFT';
 import { WindowType } from '../core/WindowFunctions';
 
@@ -28,6 +30,8 @@ export interface VeludoParameters {
   roughnessMetric: RoughnessMetricMode; // 'shf' | 'energy'
   minPitchHz: number; // 50 .. 200 (Hz)
   maxPitchHz: number; // 400 .. 2000 (Hz)
+  pitchBackend: YinBackendMode; // 'reference' | 'optimized'
+  noiseFloorBackend: NoiseFloorBackendMode; // 'reference' | 'optimized'
 
   // Monitoring & Comparison
   algorithm: SweetnessAlgorithm; // 'A' | 'B'
@@ -55,6 +59,8 @@ export const DEFAULT_PARAMETERS: VeludoParameters = {
   roughnessMetric: 'shf',
   minPitchHz: 65,
   maxPitchHz: 1500,
+  pitchBackend: 'optimized',
+  noiseFloorBackend: 'optimized',
 
   algorithm: 'B',
   mix: 100,
@@ -100,6 +106,8 @@ export function sanitizeParameters(
     roughnessMetric: merged.roughnessMetric === 'energy' ? 'energy' : 'shf',
     minPitchHz,
     maxPitchHz,
+    pitchBackend: merged.pitchBackend === 'optimized' ? 'optimized' : 'reference',
+    noiseFloorBackend: merged.noiseFloorBackend === 'optimized' ? 'optimized' : 'reference',
 
     algorithm: merged.algorithm === 'A' ? 'A' : 'B',
     mix: clamp(merged.mix, 0, 100),
