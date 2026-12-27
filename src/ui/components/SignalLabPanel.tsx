@@ -30,11 +30,12 @@ interface SignalLabPanelProps {
 }
 
 interface BenchmarkMetrics {
-  mode: 'A' | 'B';
+  mode: 'A' | 'B' | 'C';
   measuredF0Hz: number;
   pitchErrorCents: number;
   harmonicDeltaDb: number;
   subHarmonicAttenDb: number;
+  affectedBinsPct: number;
   realtimeFactor: number;
 }
 
@@ -72,7 +73,7 @@ function measureBandPowerDb(
 function runObjectiveComparison(
   cfg: SignalLabConfig,
   baseParams: VeludoParameters
-): { modeA: BenchmarkMetrics; modeB: BenchmarkMetrics; neutralRmsDb: number } {
+): { modeA: BenchmarkMetrics; modeB: BenchmarkMetrics; modeC: BenchmarkMetrics; neutralRmsDb: number } {
   const gen = generateSignal({ ...cfg, durationSec: 1.5 });
   const sr = gen.sampleRate;
   const f0 = cfg.f0;
@@ -82,9 +83,15 @@ function runObjectiveComparison(
   const subFreqs: number[] = [];
   for (let m = 1; m <= 8; m++) {
     if (m * f0 < 3500) harmFreqs.push(m * f0);
-    if (cfg.type === 'period_tripling' || cfg.type === 'formant_vowel') {
+    if (
+      cfg.type === 'period_tripling' ||
+      cfg.type === 'formant_vowel' ||
+      cfg.type === 'clean_to_rough_gradual'
+    ) {
       if ((m - 2 / 3) * f0 > 60 && (m - 2 / 3) * f0 < 3500) subFreqs.push((m - 2 / 3) * f0);
       if ((m - 1 / 3) * f0 > 60 && (m - 1 / 3) * f0 < 3500) subFreqs.push((m - 1 / 3) * f0);
+    } else if (cfg.type === 'isolated_subharmonic') {
+      if (m === 1) subFreqs.push(2.5 * f0);
     } else {
       if ((m - 0.5) * f0 > 60 && (m - 0.5) * f0 < 3500) subFreqs.push((m - 0.5) * f0);
     }
@@ -112,7 +119,7 @@ function runObjectiveComparison(
   const neutralRms = count > 0 ? Math.sqrt(errSq / count) : 0;
   const neutralRmsDb = neutralRms > 1e-12 ? 20 * Math.log10(neutralRms) : -140;
 
-  const evalMode = (mode: 'A' | 'B'): BenchmarkMetrics => {
+  const evalMode = (mode: 'A' | 'B' | 'C'): BenchmarkMetrics => {
     const testParams: VeludoParameters = {
       ...baseParams,
       algorithm: mode,
@@ -123,19 +130,34 @@ function runObjectiveComparison(
       levelMatch: false,
     };
 
-    // Measure pitch on steady middle frame via VeludoEngine diagnostics
     const diagEngine = new VeludoEngine(sr, testParams);
     diagEngine.setParameters(testParams, true);
     const outTmp = new Float32Array(512);
     let f0Accum = 0;
     let f0Count = 0;
+    let affAccum = 0;
+    let affCount = 0;
     const midStart = Math.floor(gen.samples.length * 0.35);
     const midEnd = Math.floor(gen.samples.length * 0.75);
+    const binW = sr / diagEngine.fftSize;
+    const kLo = Math.max(1, Math.floor(testParams.bandLowHz / binW));
+    const kHi = Math.min(diagEngine.diagnostics.spectralMask.length - 2, Math.ceil(testParams.bandHighHz / binW));
     for (let offset = 0; offset + 512 <= gen.samples.length; offset += 512) {
       diagEngine.processBlock(gen.samples.subarray(offset, offset + 512), outTmp, 512);
-      if (offset >= midStart && offset <= midEnd && diagEngine.diagnostics.f0 > 0) {
-        f0Accum += diagEngine.diagnostics.f0;
-        f0Count++;
+      if (offset >= midStart && offset <= midEnd) {
+        if (diagEngine.diagnostics.f0 > 0) {
+          f0Accum += diagEngine.diagnostics.f0;
+          f0Count++;
+        }
+        let aff = 0;
+        let tot = 0;
+        const msk = diagEngine.diagnostics.spectralMask;
+        for (let k = kLo; k <= kHi; k++) {
+          tot++;
+          if (msk[k] < 0.98) aff++;
+        }
+        affAccum += tot > 0 ? (aff / tot) * 100 : 0;
+        affCount++;
       }
     }
     const measuredF0Hz = f0Count > 0 ? f0Accum / f0Count : 0;
@@ -152,6 +174,7 @@ function runObjectiveComparison(
       pitchErrorCents,
       harmonicDeltaDb: procHarmDb - origHarmDb,
       subHarmonicAttenDb: origSubDb - procSubDb,
+      affectedBinsPct: affCount > 0 ? affAccum / affCount : 0,
       realtimeFactor: rendered.realtimeFactor,
     };
   };
@@ -159,6 +182,7 @@ function runObjectiveComparison(
   return {
     modeA: evalMode('A'),
     modeB: evalMode('B'),
+    modeC: evalMode('C'),
     neutralRmsDb,
   };
 }
@@ -172,6 +196,7 @@ export const SignalLabPanel: React.FC<SignalLabPanelProps> = ({
   const [bench, setBench] = useState<{
     modeA: BenchmarkMetrics;
     modeB: BenchmarkMetrics;
+    modeC: BenchmarkMetrics;
     neutralRmsDb: number;
   } | null>(null);
 
@@ -343,7 +368,7 @@ export const SignalLabPanel: React.FC<SignalLabPanelProps> = ({
               className="inline-flex items-center gap-2 px-3.5 py-2 text-[11.5px] font-semibold bg-[#242629] text-[#F2F1ED] border border-[#191B1E] rounded-[2px] hover:bg-[#32353A] transition-colors whitespace-nowrap"
             >
               <Activity className="w-3.5 h-3.5" />
-              Run Offline Mode A vs B Measurement
+              Run Offline A vs B vs C Bench
             </button>
           </div>
         </div>
@@ -362,10 +387,9 @@ export const SignalLabPanel: React.FC<SignalLabPanelProps> = ({
 
           {!bench ? (
             <div className="p-4 text-[11.5px] text-[#9EA2A8]">
-              Click <span className="text-[#F2F1ED] font-medium">Run Offline Mode A vs B Measurement</span>{' '}
-              to evaluate pitch accuracy (cents vs known F0 = {config.f0} Hz), primary harmonic
-              alteration (dB), sub-harmonic attenuation (dB), neutral STFT reconstruction RMS
-              error, and real-time headroom using the exact VeludoEngine DSP core.
+              Click <span className="text-[#F2F1ED] font-medium">Run Offline A vs B vs C Bench</span>{' '}
+              to compare pitch accuracy, primary harmonic alteration (dB), sub-harmonic attenuation
+              (dB), affected spectral bins (%), and throughput across Modes A, B, and C.
             </div>
           ) : (
             <div className="p-4 flex flex-col gap-3">
@@ -374,53 +398,70 @@ export const SignalLabPanel: React.FC<SignalLabPanelProps> = ({
                   <thead>
                     <tr className="border-b border-[#34383F] text-[#9EA2A8]">
                       <th className="py-1.5 pr-3 font-medium">Metric</th>
-                      <th className="py-1.5 px-3 font-medium">Mode A (Ref)</th>
-                      <th className="py-1.5 px-3 font-medium">Mode B (Mask)</th>
-                      <th className="py-1.5 pl-3 font-medium">M1 Target</th>
+                      <th className="py-1.5 px-2 font-medium">Mode A (Ref)</th>
+                      <th className="py-1.5 px-2 font-medium">Mode B (Mask)</th>
+                      <th className="py-1.5 px-2 font-medium text-[#22C55E]">Mode C (Sel)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#2E3238]">
                     <tr>
                       <td className="py-1.5 pr-3 text-[#B5B9BF]">Measured F0 / Error</td>
-                      <td className="py-1.5 px-3">
+                      <td className="py-1.5 px-2">
                         {bench.modeA.measuredF0Hz > 0
-                          ? `${bench.modeA.measuredF0Hz.toFixed(2)} Hz (${bench.modeA.pitchErrorCents >= 0 ? '+' : ''}${bench.modeA.pitchErrorCents.toFixed(2)} c)`
+                          ? `${bench.modeA.measuredF0Hz.toFixed(1)} Hz (${bench.modeA.pitchErrorCents >= 0 ? '+' : ''}${bench.modeA.pitchErrorCents.toFixed(1)}c)`
                           : 'Unvoiced'}
                       </td>
-                      <td className="py-1.5 px-3">
+                      <td className="py-1.5 px-2">
                         {bench.modeB.measuredF0Hz > 0
-                          ? `${bench.modeB.measuredF0Hz.toFixed(2)} Hz (${bench.modeB.pitchErrorCents >= 0 ? '+' : ''}${bench.modeB.pitchErrorCents.toFixed(2)} c)`
+                          ? `${bench.modeB.measuredF0Hz.toFixed(1)} Hz (${bench.modeB.pitchErrorCents >= 0 ? '+' : ''}${bench.modeB.pitchErrorCents.toFixed(1)}c)`
                           : 'Unvoiced'}
                       </td>
-                      <td className="py-1.5 pl-3 text-[#8A8F98]">&lt; 10 cents</td>
+                      <td className="py-1.5 px-2">
+                        {bench.modeC.measuredF0Hz > 0
+                          ? `${bench.modeC.measuredF0Hz.toFixed(1)} Hz (${bench.modeC.pitchErrorCents >= 0 ? '+' : ''}${bench.modeC.pitchErrorCents.toFixed(1)}c)`
+                          : 'Unvoiced'}
+                      </td>
                     </tr>
                     <tr>
                       <td className="py-1.5 pr-3 text-[#B5B9BF]">Sub-Harmonic Attenuation</td>
-                      <td className="py-1.5 px-3 text-[#D9531E] font-semibold">
+                      <td className="py-1.5 px-2 text-[#D9531E] font-semibold">
                         {bench.modeA.subHarmonicAttenDb.toFixed(2)} dB
                       </td>
-                      <td className="py-1.5 px-3 text-[#38BDF8] font-semibold">
+                      <td className="py-1.5 px-2 text-[#38BDF8] font-semibold">
                         {bench.modeB.subHarmonicAttenDb.toFixed(2)} dB
                       </td>
-                      <td className="py-1.5 pl-3 text-[#8A8F98]">≥ 12 dB (max)</td>
+                      <td className="py-1.5 px-2 text-[#22C55E] font-semibold">
+                        {bench.modeC.subHarmonicAttenDb.toFixed(2)} dB
+                      </td>
                     </tr>
                     <tr>
                       <td className="py-1.5 pr-3 text-[#B5B9BF]">Primary Harmonic Delta</td>
-                      <td className="py-1.5 px-3">
+                      <td className="py-1.5 px-2">
                         {bench.modeA.harmonicDeltaDb >= 0 ? '+' : ''}
                         {bench.modeA.harmonicDeltaDb.toFixed(2)} dB
                       </td>
-                      <td className="py-1.5 px-3">
+                      <td className="py-1.5 px-2">
                         {bench.modeB.harmonicDeltaDb >= 0 ? '+' : ''}
                         {bench.modeB.harmonicDeltaDb.toFixed(2)} dB
                       </td>
-                      <td className="py-1.5 pl-3 text-[#8A8F98]">|Δ| &lt; 1.0 dB</td>
+                      <td className="py-1.5 px-2">
+                        {bench.modeC.harmonicDeltaDb >= 0 ? '+' : ''}
+                        {bench.modeC.harmonicDeltaDb.toFixed(2)} dB
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 pr-3 text-[#B5B9BF]">Affected Bins (G &lt; 0.98)</td>
+                      <td className="py-1.5 px-2">{bench.modeA.affectedBinsPct.toFixed(1)}%</td>
+                      <td className="py-1.5 px-2">{bench.modeB.affectedBinsPct.toFixed(1)}%</td>
+                      <td className="py-1.5 px-2 text-[#22C55E]">
+                        {bench.modeC.affectedBinsPct.toFixed(1)}%
+                      </td>
                     </tr>
                     <tr>
                       <td className="py-1.5 pr-3 text-[#B5B9BF]">Throughput Speed</td>
-                      <td className="py-1.5 px-3">{bench.modeA.realtimeFactor.toFixed(1)}× RT</td>
-                      <td className="py-1.5 px-3">{bench.modeB.realtimeFactor.toFixed(1)}× RT</td>
-                      <td className="py-1.5 pl-3 text-[#8A8F98]">&gt; 1.0× RT</td>
+                      <td className="py-1.5 px-2">{bench.modeA.realtimeFactor.toFixed(1)}× RT</td>
+                      <td className="py-1.5 px-2">{bench.modeB.realtimeFactor.toFixed(1)}× RT</td>
+                      <td className="py-1.5 px-2">{bench.modeC.realtimeFactor.toFixed(1)}× RT</td>
                     </tr>
                   </tbody>
                 </table>

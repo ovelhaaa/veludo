@@ -31,11 +31,15 @@ import {
   VeludoParameters,
 } from './Parameters';
 
-function nowMs(): number {
+function hasHighResClock(): boolean {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function';
+}
+
+function hiResNowMs(): number {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
     return performance.now();
   }
-  return Date.now();
+  return Number.NaN;
 }
 
 export class VeludoEngine {
@@ -128,7 +132,8 @@ export class VeludoEngine {
       frameIndex: number
     ) => {
       const measure = this.telemetryMode !== 'off';
-      const t0 = measure ? nowMs() : 0;
+      const hiRes = measure && hasHighResClock();
+      const t0 = hiRes ? hiResNowMs() : Number.NaN;
       this.processor.processFrame(
         specRe,
         specIm,
@@ -140,13 +145,21 @@ export class VeludoEngine {
         this.telemetryMode
       );
       if (measure) {
-        const elapsed = nowMs() - t0;
-        const hopBudgetMs = (this.stft.hopSize / this.sampleRate) * 1000.0;
-        this.diagnostics.frameProcessTimeMs = elapsed;
-        this.diagnostics.cpuLoadRatio = hopBudgetMs > 0 ? elapsed / hopBudgetMs : 0;
-        const estOver = elapsed > hopBudgetMs * 0.85;
-        this.diagnostics.estimatedOverload = estOver;
-        this.diagnostics.overload = estOver;
+        if (hiRes && Number.isFinite(t0)) {
+          const elapsed = Math.max(0.0, hiResNowMs() - t0);
+          const hopBudgetMs = (this.stft.hopSize / this.sampleRate) * 1000.0;
+          this.diagnostics.frameProcessTimeMs = elapsed;
+          this.diagnostics.cpuLoadRatio = hopBudgetMs > 0 ? elapsed / hopBudgetMs : 0;
+          const estOver = elapsed > hopBudgetMs * 0.85;
+          this.diagnostics.estimatedOverload = estOver;
+          this.diagnostics.overload = estOver;
+        } else {
+          // Never fabricate high-res DSP cost from Date.now()
+          this.diagnostics.frameProcessTimeMs = Number.NaN;
+          this.diagnostics.cpuLoadRatio = Number.NaN;
+          this.diagnostics.estimatedOverload = false;
+          this.diagnostics.overload = false;
+        }
       }
     };
   }
@@ -281,7 +294,12 @@ export class VeludoEngine {
     this.quantumDeadlineExceededCount = 0;
     this.quantumTotalCount = 0;
 
+    this.diagnostics.timingSource = 'unavailable';
     this.diagnostics.timingAvailable = false;
+    this.diagnostics.frameProcessTimeMs = Number.NaN;
+    this.diagnostics.cpuLoadRatio = Number.NaN;
+    this.diagnostics.estimatedOverload = false;
+    this.diagnostics.overload = false;
     this.diagnostics.quantumDspMs = Number.NaN;
     this.diagnostics.quantumTelemetryMs = Number.NaN;
     this.diagnostics.quantumLastMs = Number.NaN;
@@ -337,7 +355,8 @@ export class VeludoEngine {
     }
 
     const measureQuantum = this.telemetryMode !== 'off';
-    const blockStartMs = measureQuantum ? nowMs() : 0;
+    const hiResClock = measureQuantum && hasHighResClock();
+    const blockStartMs = hiResClock ? hiResNowMs() : Number.NaN;
 
     if (this.wetBuffer.length < numSamples) {
       this.wetBuffer = new Float32Array(numSamples);
@@ -394,24 +413,34 @@ export class VeludoEngine {
     }
 
     if (measureQuantum) {
-      const quantumElapsedMs = nowMs() - blockStartMs;
       const quantumBudgetMs = (numSamples / this.sampleRate) * 1000.0;
-      this.quantumTotalCount++;
-      if (quantumElapsedMs > this.quantumMaxMs) {
-        this.quantumMaxMs = quantumElapsedMs;
-      }
-      if (quantumElapsedMs > quantumBudgetMs) {
-        this.quantumDeadlineExceededCount++;
-      }
-
-      this.diagnostics.timingAvailable = true;
       this.diagnostics.quantumBudgetMs = quantumBudgetMs;
-      this.diagnostics.quantumDspMs = quantumElapsedMs;
-      this.diagnostics.quantumTelemetryMs = 0.0;
-      this.diagnostics.quantumLastMs = quantumElapsedMs;
-      this.diagnostics.quantumMaxMs = this.quantumMaxMs;
-      this.diagnostics.quantumDeadlineExceededCount = this.quantumDeadlineExceededCount;
-      this.diagnostics.quantumTotalCount = this.quantumTotalCount;
+      if (hiResClock && Number.isFinite(blockStartMs)) {
+        const quantumElapsedMs = Math.max(0.0, hiResNowMs() - blockStartMs);
+        this.quantumTotalCount++;
+        if (quantumElapsedMs > this.quantumMaxMs) {
+          this.quantumMaxMs = quantumElapsedMs;
+        }
+        if (quantumElapsedMs > quantumBudgetMs) {
+          this.quantumDeadlineExceededCount++;
+        }
+
+        this.diagnostics.timingSource = 'high-res';
+        this.diagnostics.timingAvailable = true;
+        this.diagnostics.quantumDspMs = quantumElapsedMs;
+        this.diagnostics.quantumTelemetryMs = 0.0;
+        this.diagnostics.quantumLastMs = quantumElapsedMs;
+        this.diagnostics.quantumMaxMs = this.quantumMaxMs;
+        this.diagnostics.quantumDeadlineExceededCount = this.quantumDeadlineExceededCount;
+        this.diagnostics.quantumTotalCount = this.quantumTotalCount;
+      } else {
+        this.diagnostics.timingSource = 'unavailable';
+        this.diagnostics.timingAvailable = false;
+        this.diagnostics.quantumDspMs = Number.NaN;
+        this.diagnostics.quantumTelemetryMs = Number.NaN;
+        this.diagnostics.quantumLastMs = Number.NaN;
+        this.diagnostics.quantumMaxMs = Number.NaN;
+      }
 
       this.diagnostics.inputRmsDb = linearToDb(Math.sqrt(Math.max(0.0, this.inMeterSq)));
       this.diagnostics.outputRmsDb = linearToDb(Math.sqrt(Math.max(0.0, this.outMeterSq)));

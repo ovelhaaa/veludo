@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "2.2.0-experimental",
+  "experimental": true,
+  "milestone": "M2.2",
+  "frozenM11GoldenUntouched": true,
+  "generatorVersion": "VELUDO-M2.2",
+  "fixtureCount": 7,
+  "fixtures": [
+    {
+      "fixtureId": "01_mode_c_period_doubling",
+      "file": "01_mode_c_period_doubling.json",
+      "inputSha256": "cf7ba93f0daa576f3aba0ecdbdbef6d26b2c8a81a395851b83bb68141be64bb0",
+      "outputSha256": "63ec46c600d6eab838831374dc0003208a61d2f73d64a74584145e40e246c6c3",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "02_mode_c_period_tripling",
+      "file": "02_mode_c_period_tripling.json",
+      "inputSha256": "52bfb4467885016f53d1df012449f1eb27a4d8aae51fe5c8d25e2d949e4742e5",
+      "outputSha256": "69b4f8409a243a358ae0a05b875881e4dc3adda4bc97dfe7a7b7187162fb8543",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "03_mode_c_clean_vibrato",
+      "file": "03_mode_c_clean_vibrato.json",
+      "inputSha256": "54c752aaac027065c88355b09954c96e107a5b7a5737299f5b2b0b82a80cf0ec",
+      "outputSha256": "52550fd7eff903f069b0679bb311c33f88d6913d9aebb1b12167131c30bdc348",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "04_mode_c_rough_vibrato",
+      "file": "04_mode_c_rough_vibrato.json",
+      "inputSha256": "cd5c6fde5a4052b756612a0039d3fe5c83029dd265651f92a17d7ed96e1e888d",
+      "outputSha256": "ecb772344ffcdccf56f31538e32cda7bc9424f5f10b86848a7611fca1e3adf96",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "05_mode_c_breathy_voice",
+      "file": "05_mode_c_breathy_voice.json",
+      "inputSha256": "2afeecfeb0cfe4bd30f909800332e77383a48c95793a7f46873b4a3928af98c5",
+      "outputSha256": "6abc8e5e4f86f7c520e47b15ec6b8f2f303326192286696bd3d6f01e5fa1995b",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "06_mode_c_voiced_unvoiced",
+      "file": "06_mode_c_voiced_unvoiced.json",
+      "inputSha256": "7f4292c13f31acdb151cbc79fc990af0992d6f9b1f2b92fb423546b781053816",
+      "outputSha256": "a7134701afc37935f6183b5c0133c0b7d9617f117152e6d3c4718fa92abd5460",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "07_mode_c_rapid_pitch_shift",
+      "file": "07_mode_c_rapid_pitch_shift.json",
+      "inputSha256": "43346c931a07990cd7731d479ef20cbe2a45cb4da375eb746baeac019b7eaa1c",
+      "outputSha256": "ba49ef95f0489da0297507a490d9e37e48476b6887f639ec985aaaca1abfa0b9",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    }
+  ]
+}

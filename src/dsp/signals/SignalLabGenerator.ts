@@ -24,7 +24,14 @@ export type SignalPresetType =
   | 'voiced_unvoiced_alt'
   | 'ambiguous_subharmonics'
   | 'dual_monophonic_mix'
-  | 'low_snr_vocal';
+  | 'low_snr_vocal'
+  // M2.2 Selectivity, Persistence, Vibrato & Ambiguity Presets
+  | 'isolated_subharmonic'
+  | 'incomplete_subharmonic'
+  | 'intermittent_rough'
+  | 'clean_to_rough_gradual'
+  | 'legitimate_lower_octave'
+  | 'spurious_nonlattice_tone';
 
 export type SpectralEnvelopeType =
   | 'vocal_slope'
@@ -211,6 +218,49 @@ export const SIGNAL_PRESET_CATALOG: SignalPresetInfo[] = [
     expectedVoiced: true,
     hasSubHarmonics: false,
   },
+  // M2.2 Selectivity, Persistence & Ambiguity Presets
+  {
+    id: 'isolated_subharmonic',
+    label: 'Isolated Sub-Harmonic Peak (2.5·f0)',
+    description: 'Clean harmonic voice with a single isolated inter-harmonic component at 2.5·f0.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'incomplete_subharmonic',
+    label: 'Incomplete Sub-Harmonic Series',
+    description: 'Sparse f0/2 sub-harmonics present only in harmonic regions 1, 2, and 4.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'intermittent_rough',
+    label: 'Intermittent Sub-Harmonics',
+    description: 'Alternating clean and rough bursts testing Mode C persistence and release recovery.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'clean_to_rough_gradual',
+    label: 'Gradual Clean -> Rough Ramp',
+    description: 'Smoothly rising f0/3 roughness from 0% to full level over duration.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'legitimate_lower_octave',
+    label: 'Legitimate Lower Octave (F0/2)',
+    description: 'True vocal fundamental at f0/2 testing ambiguity safety against false sub-harmonic removal.',
+    expectedVoiced: true,
+    hasSubHarmonics: false,
+  },
+  {
+    id: 'spurious_nonlattice_tone',
+    label: 'Non-Lattice Tonal Interference',
+    description: 'Clean voice with an unrelated inharmonic tone at 2.19·f0 testing lattice rejection.',
+    expectedVoiced: true,
+    hasSubHarmonics: false,
+  },
 ];
 
 // Formant definitions [freqHz, bandwidthHz, gainLinear]
@@ -378,6 +428,8 @@ export function getReferenceF0AtTime(config: SignalLabConfig, tSec: number): num
       if (seg === 4) return f0Base * 1.25;
       return 0.0;
     }
+    case 'legitimate_lower_octave':
+      return Math.max(45.0, f0Base * 0.5);
     default:
       return f0Base;
   }
@@ -620,6 +672,67 @@ export function generateSignal(config: SignalLabConfig): GeneratedSignalResult {
       // Multiplicative AM at f0/2 produces sub-harmonic sidebands at (m +/- 0.5)*f0
       const modDepth = Math.min(0.95, subLevel * 0.9);
       sample *= 1.0 + modDepth * Math.sin(phaseSub2);
+    } else if (config.type === 'isolated_subharmonic') {
+      // Single isolated inter-harmonic peak at 2.5 * f0
+      const subFreq = 2.5 * instF0;
+      if (subFreq < sr * 0.46) {
+        const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
+        sample += Math.max(0.25, localSubScale) * 1.25 * w * Math.sin(5 * phaseSub2);
+      }
+    } else if (config.type === 'incomplete_subharmonic') {
+      // Sparse F0/2 sub-harmonics in regions 1, 2, 4 only (1.5, 2.5, 4.5 * f0)
+      const sparseOrders = [3, 5, 9];
+      for (let idx = 0; idx < sparseOrders.length; idx++) {
+        const k = sparseOrders[idx];
+        const subFreq = (k * 0.5) * instF0;
+        if (subFreq < sr * 0.46) {
+          const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
+          sample += localSubScale * w * Math.sin(k * phaseSub2);
+        }
+      }
+    } else if (config.type === 'intermittent_rough') {
+      // Rough during [0.25..0.50] and [0.70..0.85], completely clean elsewhere
+      const burstOn = (frac >= 0.25 && frac <= 0.50) || (frac >= 0.70 && frac <= 0.85);
+      if (burstOn && localSubScale > 1e-4) {
+        for (let m = 1; m <= maxHarmonics; m++) {
+          const subFreq = (m - 0.5) * instF0;
+          if (subFreq >= sr * 0.46) break;
+          const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
+          sample += localSubScale * w * Math.sin((2 * m - 1) * phaseSub2);
+        }
+      }
+    } else if (config.type === 'clean_to_rough_gradual') {
+      // Smooth ramp from 0 roughness (first 20%) to full f0/3 roughness
+      const ramp = frac <= 0.2 ? 0.0 : Math.min(1.0, (frac - 0.2) / 0.65);
+      const effSub = localSubScale * ramp;
+      if (effSub > 1e-4) {
+        const maxSubOrder = Math.min(36, maxHarmonics * 3);
+        for (let k = 1; k <= maxSubOrder; k++) {
+          if (k % 3 === 0) continue;
+          const subFreq = (k / 3.0) * instF0;
+          if (subFreq >= sr * 0.46) break;
+          const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
+          sample += effSub * 0.72 * w * Math.sin(k * phaseSub3);
+        }
+      }
+    } else if (config.type === 'legitimate_lower_octave') {
+      // Replace sample with a genuine clean harmonic series at f0/2
+      const lowF0 = Math.max(45.0, instF0 * 0.5);
+      const lowMaxH = Math.min(32, Math.floor(maxHarmFreq / lowF0));
+      sample = 0.0;
+      for (let m = 1; m <= lowMaxH; m++) {
+        const fLow = m * lowF0;
+        if (fLow >= sr * 0.46) break;
+        const w = evaluateSpectralEnvelope(fLow, config.spectralEnvelope);
+        sample += w * Math.sin(m * phaseSub2);
+      }
+    } else if (config.type === 'spurious_nonlattice_tone') {
+      // Single unrelated inharmonic tone at 2.19 * f0 (neither F0/2 nor F0/3)
+      const spurFreq = 2.19 * instF0;
+      if (spurFreq < sr * 0.46) {
+        const w = evaluateSpectralEnvelope(spurFreq, config.spectralEnvelope);
+        sample += Math.max(0.25, localSubScale) * 0.85 * w * Math.sin(2.19 * phaseMain);
+      }
     }
 
     // 3. Additive breath/noise floor (for harmonic_noise, low_snr_vocal, vibrato_rough, or noiseAmount > 0)
@@ -630,7 +743,9 @@ export function generateSignal(config: SignalLabConfig): GeneratedSignalResult {
         ? Math.max(0.55, noiseLevel)
         : config.type === 'vibrato_rough'
         ? Math.max(0.10, noiseLevel)
-        : config.type === 'pure_harmonic' || config.type === 'missing_fundamental'
+        : config.type === 'pure_harmonic' ||
+          config.type === 'missing_fundamental' ||
+          config.type === 'legitimate_lower_octave'
         ? 0.0
         : noiseLevel;
     if (effectiveNoise > 1e-4) {
@@ -658,5 +773,149 @@ export function generateSignal(config: SignalLabConfig): GeneratedSignalResult {
     sampleRate: sr,
     config,
     referenceF0Hz: f0Base,
+  };
+}
+
+/**
+ * Deterministic multi-stem generator (M2.2 Section 18) providing exact separate ground-truth
+ * stems (harmonic, sub-harmonic, residual breath noise, and transients) that sum linearly
+ * to `mix`, enabling exact component-level preservation & matched-attenuation A/B/C metrics.
+ */
+export interface StemCompositeConfig {
+  sampleRate: number;
+  durationSec: number;
+  f0: number;
+  subHarmonicType: 'none' | 'f0_2' | 'f0_3' | 'isolated';
+  subHarmonicLevel: number; // 0..1
+  noiseAmount: number; // 0..1 (pink breath noise)
+  vibratoDepthCents: number; // 0..150
+  vibratoRateHz: number; // 3..8 Hz
+  includeTransientAtSec?: number; // Optional plosive burst
+  spectralEnvelope: SpectralEnvelopeType;
+  seed?: number;
+}
+
+export interface StemCompositeResult {
+  mix: Float32Array;
+  harmonicStem: Float32Array;
+  subHarmonicStem: Float32Array;
+  residualStem: Float32Array;
+  transientStem: Float32Array;
+  sampleRate: number;
+  f0Hz: number;
+}
+
+export function generateCompositeWithStems(config: StemCompositeConfig): StemCompositeResult {
+  const sr = config.sampleRate;
+  const totalSamples = Math.max(128, Math.round(config.durationSec * sr));
+  const harmonicStem = new Float32Array(totalSamples);
+  const subHarmonicStem = new Float32Array(totalSamples);
+  const residualStem = new Float32Array(totalSamples);
+  const transientStem = new Float32Array(totalSamples);
+  const mix = new Float32Array(totalSamples);
+
+  const prng = new SeededNoise(config.seed ?? 2202);
+  const f0Base = Math.max(55.0, Math.min(1800.0, config.f0));
+  const maxHarmFreq = Math.min(sr * 0.44, 7500.0);
+  const maxHarmonics = Math.min(24, Math.floor(maxHarmFreq / f0Base));
+  const twoPiOverSr = (2.0 * Math.PI) / sr;
+  const fadeSamples = Math.min(Math.floor(sr * 0.015), totalSamples >>> 3);
+
+  const harmWeights = new Float64Array(maxHarmonics + 1);
+  for (let m = 1; m <= maxHarmonics; m++) {
+    harmWeights[m] = evaluateSpectralEnvelope(m * f0Base, config.spectralEnvelope);
+  }
+
+  let phaseMain = 0.0;
+  let phaseSub2 = 0.0;
+  let phaseSub3 = 0.0;
+
+  for (let n = 0; n < totalSamples; n++) {
+    const t = n / sr;
+    let env = 1.0;
+    if (n < fadeSamples) env = n / fadeSamples;
+    else if (n > totalSamples - fadeSamples) env = (totalSamples - n) / fadeSamples;
+
+    const vibSemi =
+      config.vibratoDepthCents > 0
+        ? (config.vibratoDepthCents / 100.0) * Math.sin(2.0 * Math.PI * config.vibratoRateHz * t)
+        : 0.0;
+    const instF0 = f0Base * Math.pow(2.0, vibSemi / 12.0);
+
+    phaseMain += twoPiOverSr * instF0;
+    phaseSub2 += twoPiOverSr * instF0 * 0.5;
+    phaseSub3 += twoPiOverSr * (instF0 / 3.0);
+
+    let h = 0.0;
+    for (let m = 1; m <= maxHarmonics; m++) {
+      if (m * instF0 >= sr * 0.46) break;
+      h += harmWeights[m] * Math.sin(m * phaseMain);
+    }
+
+    let s = 0.0;
+    if (config.subHarmonicLevel > 1e-4) {
+      if (config.subHarmonicType === 'f0_2') {
+        for (let m = 1; m <= maxHarmonics; m++) {
+          const sf = (m - 0.5) * instF0;
+          if (sf >= sr * 0.46) break;
+          s += config.subHarmonicLevel * evaluateSpectralEnvelope(sf, config.spectralEnvelope) * Math.sin((2 * m - 1) * phaseSub2);
+        }
+      } else if (config.subHarmonicType === 'f0_3') {
+        const maxK = Math.min(36, maxHarmonics * 3);
+        for (let k = 1; k <= maxK; k++) {
+          if (k % 3 === 0) continue;
+          const sf = (k / 3.0) * instF0;
+          if (sf >= sr * 0.46) break;
+          s += config.subHarmonicLevel * 0.72 * evaluateSpectralEnvelope(sf, config.spectralEnvelope) * Math.sin(k * phaseSub3);
+        }
+      } else if (config.subHarmonicType === 'isolated') {
+        const sf = 2.5 * instF0;
+        if (sf < sr * 0.46) {
+          s += config.subHarmonicLevel * 1.2 * evaluateSpectralEnvelope(sf, config.spectralEnvelope) * Math.sin(5 * phaseSub2);
+        }
+      }
+    }
+
+    const r = config.noiseAmount > 1e-4 ? prng.nextPink() * config.noiseAmount * 1.3 : 0.0;
+
+    let tr = 0.0;
+    if (config.includeTransientAtSec !== undefined) {
+      const dt = t - config.includeTransientAtSec;
+      if (dt >= 0.0 && dt < 0.028) {
+        tr = prng.nextWhite() * Math.sin((Math.PI * dt) / 0.028) * 0.9;
+      }
+    }
+
+    harmonicStem[n] = h * env;
+    subHarmonicStem[n] = s * env;
+    residualStem[n] = r * env;
+    transientStem[n] = tr * env;
+    mix[n] = harmonicStem[n] + subHarmonicStem[n] + residualStem[n] + transientStem[n];
+  }
+
+  let maxAbs = 0.0;
+  for (let n = 0; n < totalSamples; n++) {
+    const a = Math.abs(mix[n]);
+    if (a > maxAbs) maxAbs = a;
+  }
+  if (maxAbs > 1e-6) {
+    const scale = 0.7 / maxAbs;
+    for (let n = 0; n < totalSamples; n++) {
+      mix[n] *= scale;
+      harmonicStem[n] *= scale;
+      subHarmonicStem[n] *= scale;
+      residualStem[n] *= scale;
+      transientStem[n] *= scale;
+    }
+  }
+
+  return {
+    mix,
+    harmonicStem,
+    subHarmonicStem,
+    residualStem,
+    transientStem,
+    sampleRate: sr,
+    f0Hz: f0Base,
   };
 }

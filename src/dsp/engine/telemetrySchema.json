@@ -1,10 +1,11 @@
 {
-  "version": "1.1.1",
+  "version": "2.2.0",
   "poolSlots": 2,
   "maxBins": 2049,
   "maxDiagPeaks": 96,
-  "scalarPacketLen": 31,
-  "packedSpectralFloats": 8580,
+  "maxDiagHarmProt": 48,
+  "scalarPacketLen": 45,
+  "packedSpectralFloats": 9060,
   "messageTypes": {
     "diagnostics": "diagnostics",
     "setParams": "setParams",
@@ -51,7 +52,21 @@
     "inputRmsDb": 27,
     "outputRmsDb": 28,
     "levelMatchGainDb": 29,
-    "numBins": 30
+    "numBins": 30,
+    "modeCRoughnessConf": 31,
+    "modeCF02Conf": 32,
+    "modeCF03Conf": 33,
+    "modeCDominantHypothesis": 34,
+    "modeCCandidateCount": 35,
+    "modeCApprovedCount": 36,
+    "modeCRejectedCount": 37,
+    "modeCTrajectoryCount": 38,
+    "modeCVibratoProtectLevel": 39,
+    "modeCVibratoDepthCents": 40,
+    "modeCRemovedEnergyRatio": 41,
+    "modeCAffectedBinsPct": 42,
+    "modeCMeanAttenDb": 43,
+    "modeCMaxAttenDb": 44
   },
   "spectralOffsets": {
     "originalMagDb": 0,
@@ -61,6 +76,12 @@
     "harmonicPeakFreqs": 8196,
     "harmonicPeakDb": 8292,
     "subHarmonicPeakFreqs": 8388,
-    "subHarmonicPeakDb": 8484
+    "subHarmonicPeakDb": 8484,
+    "candidatePeakFreqs": 8580,
+    "candidatePeakDb": 8676,
+    "candidatePeakConf": 8772,
+    "candidatePeakApproved": 8868,
+    "harmonicProtLowHz": 8964,
+    "harmonicProtHighHz": 9012
   }
 }

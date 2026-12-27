@@ -10,8 +10,16 @@
  */
 
 export const MAX_DIAG_PEAKS = 96;
+export const MAX_DIAG_HARM_PROT = 48;
 
 export type TelemetryMode = 'full' | 'scalar' | 'off';
+
+/**
+ * Explicit clock quality classification (M2.2 Section 5.3).
+ * High-resolution DSP cost is ONLY reported when `'high-res'` (`performance.now`) is available;
+ * coarse wall-clock `Date.now()` is never presented as high-res DSP timing.
+ */
+export type TimingSource = 'high-res' | 'low-res' | 'unavailable';
 
 export interface ModuleTimingsMs {
   peaks: number;
@@ -22,6 +30,12 @@ export interface ModuleTimingsMs {
   transient: number;
   adaptive: number;
   transform: number;
+  // Mode C granular breakdown (0 when algorithm !== 'C')
+  cLattice: number;
+  cTracker: number;
+  cVibrato: number;
+  cEvidence: number;
+  cMask: number;
 }
 
 export interface DiagnosticsSnapshot {
@@ -60,6 +74,22 @@ export interface DiagnosticsSnapshot {
   requestedAmount: number;
   effectiveAlpha: number;
 
+  // Mode C — Selective Sub-Harmonic Diagnostics (M2.2 Section 17)
+  modeCRoughnessConf: number;
+  modeCF02Conf: number;
+  modeCF03Conf: number;
+  modeCDominantHypothesis: number; // 0=none, 1=f0/2, 2=f0/3, 3=mixed, 4=isolated
+  modeCCandidateCount: number;
+  modeCApprovedCount: number;
+  modeCRejectedCount: number;
+  modeCTrajectoryCount: number;
+  modeCVibratoProtectLevel: number;
+  modeCVibratoDepthCents: number;
+  modeCRemovedEnergyRatio: number;
+  modeCAffectedBinsPct: number;
+  modeCMeanAttenDb: number;
+  modeCMaxAttenDb: number;
+
   // Real-Time Performance & Metering (explicitly separated software estimates vs deadlines)
   latencySamples: number;
   latencyMs: number;
@@ -69,8 +99,9 @@ export interface DiagnosticsSnapshot {
   overload: boolean; // Alias preserved for backwards UI compatibility
 
   // Quantum-level timing (128-sample AudioWorklet deadline tracking)
-  // `timingAvailable` is false when high-resolution clock is unavailable in AudioWorkletGlobalScope;
-  // unavailable metrics are reported as NaN rather than masked as 0.
+  // `timingSource === 'unavailable'` and `timingAvailable === false` when high-resolution clock
+  // is absent in AudioWorkletGlobalScope; unavailable metrics are NaN, never Date.now() or 0.
+  timingSource: TimingSource;
   timingAvailable: boolean;
   quantumBudgetMs: number;
   quantumDspMs: number;
@@ -99,6 +130,17 @@ export interface DiagnosticsSnapshot {
   subHarmonicPeakCount: number;
   subHarmonicPeakFreqs: Float32Array;
   subHarmonicPeakDb: Float32Array;
+
+  // Mode C selective overlay (candidates, approval status, confidence, dynamic harmonic zones)
+  candidatePeakCount: number;
+  candidatePeakFreqs: Float32Array;
+  candidatePeakDb: Float32Array;
+  candidatePeakConf: Float32Array;
+  candidatePeakApproved: Float32Array; // 1.0 = approved (orange), 0.0 = rejected (gray)
+
+  harmonicProtCount: number;
+  harmonicProtLowHz: Float32Array;
+  harmonicProtHighHz: Float32Array;
 }
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -162,13 +204,29 @@ export function createDiagnosticsSnapshot(
     requestedAmount: 0,
     effectiveAlpha: 0,
 
+    modeCRoughnessConf: 0,
+    modeCF02Conf: 0,
+    modeCF03Conf: 0,
+    modeCDominantHypothesis: 0,
+    modeCCandidateCount: 0,
+    modeCApprovedCount: 0,
+    modeCRejectedCount: 0,
+    modeCTrajectoryCount: 0,
+    modeCVibratoProtectLevel: 0,
+    modeCVibratoDepthCents: 0,
+    modeCRemovedEnergyRatio: 0,
+    modeCAffectedBinsPct: 0,
+    modeCMeanAttenDb: 0,
+    modeCMaxAttenDb: 0,
+
     latencySamples: fftSize,
     latencyMs: (fftSize / sampleRate) * 1000.0,
-    frameProcessTimeMs: 0,
-    cpuLoadRatio: 0,
+    frameProcessTimeMs: Number.NaN,
+    cpuLoadRatio: Number.NaN,
     estimatedOverload: false,
     overload: false,
 
+    timingSource: 'unavailable',
     timingAvailable: false,
     quantumBudgetMs: (128 / sampleRate) * 1000.0,
     quantumDspMs: Number.NaN,
@@ -195,6 +253,16 @@ export function createDiagnosticsSnapshot(
     subHarmonicPeakCount: 0,
     subHarmonicPeakFreqs: new Float32Array(MAX_DIAG_PEAKS),
     subHarmonicPeakDb: new Float32Array(MAX_DIAG_PEAKS),
+
+    candidatePeakCount: 0,
+    candidatePeakFreqs: new Float32Array(MAX_DIAG_PEAKS),
+    candidatePeakDb: new Float32Array(MAX_DIAG_PEAKS),
+    candidatePeakConf: new Float32Array(MAX_DIAG_PEAKS),
+    candidatePeakApproved: new Float32Array(MAX_DIAG_PEAKS),
+
+    harmonicProtCount: 0,
+    harmonicProtLowHz: new Float32Array(MAX_DIAG_HARM_PROT),
+    harmonicProtHighHz: new Float32Array(MAX_DIAG_HARM_PROT),
   };
 }
 

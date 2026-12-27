@@ -1,6 +1,6 @@
-# VELUDO — M1 Validation, Benchmarks & Known Limitations
+# VELUDO — Validation, Benchmarks & Known Limitations (M1 – M2.2)
 
-All results reported below were directly executed and measured via `npm test` (Vitest) and Node/tsx offline DSP benchmarks against the exact `VeludoEngine` code shipped in M1. No numbers are estimated or mocked.
+All results reported below were directly executed and measured via `npm test` (Vitest), `npm run benchmark:full`, and `npm run smoke:worklet` (Headless Chromium) against the exact `VeludoEngine` code shipped in each milestone. No numbers are estimated or mocked.
 
 ---
 
@@ -69,17 +69,33 @@ Measured on `formant_vowel` (2.0 s @ 48 kHz, Node v22 / V8 — software timings,
 
 > **M2.1 Update:** Replacing direct YIN with FFT cross-correlation and insertion-sort noise floor with a bit-exact sliding sorted window eliminated the M1.1 FFT 4096 deadline bottleneck (`93/750` -> `0/750` in `scalar`/`off`, `1/750` in `full` at 48 kHz). FFT 2048 remains the recommended real-time default (`0%` exceedances across 44.1/48/96 kHz).
 
-### 2.4 Expanded M1.1 & M2.1 Verification Suites (6 Files / 38 Tests)
+### 2.4 Expanded Verification Suites (M1.1 – M2.2: 8 Files / 67 Tests)
 
 In addition to the 15 original M1 acceptance tests (`src/tests/dsp.test.ts`, preserved unchanged), VELUDO runs:
-- `src/tests/hardening.test.ts` (**14 tests**): `PitchTracker` circular reset & non-finite stress tests; `PitchDetector` requested/supported/effective bounds across 55–1760 Hz & 44.1/48/96 kHz; missing fundamental & octave-jump/pause recovery; telemetry mode bit-invariance; repeated A↔B mask isolation; conservative structural lock; individual (non-aggregated) partial deltas; Mode B wide-vibrato & breath audit; and dedicated Clean Signal Transparency suite.
+- `src/tests/hardening.test.ts` (**14 tests**): `PitchTracker` circular reset & non-finite stress tests; `PitchDetector` requested/supported/effective bounds across 55–1760 Hz & 44.1/48/96 kHz; missing fundamental & octave-jump/pause recovery; telemetry mode bit-invariance; repeated A↔B mask isolation; conservative structural lock; individual partial deltas; Mode B wide-vibrato & breath audit; and Clean Signal Transparency suite.
 - `src/tests/golden.test.ts` (**1 suite / 8 frozen fixtures**): Bit-exact SHA-256 parity across 8 untouched M1.1 golden fixtures (`fixtures/golden/`).
 - `src/tests/yin-fft.test.ts` (**3 tests**): Machine-precision `d(tau)` / `cmndf(tau)` parity, identical local minima/candidates/tracker trajectories across vocal signal classes, glissando, and 44.1/48/96 kHz.
+- `src/tests/yin-precision.test.ts` (**4 tests**, M2.2): `YinDifferenceFFT` catastrophic-cancellation immunity under DC offsets up to `10.0` alongside quiet `1e-4` signals.
 - `src/tests/noise-floor.test.ts` (**2 tests**): Bit-exact (`0.0` ULP) 25th-percentile noise floor parity across 7 SR/FFT configs and edge spectra, plus downstream harmonic/roughness/EAC parity.
 - `src/tests/backend-matrix.test.ts` (**3 tests**): Full 4-way backend matrix (`R/R`, `O/R`, `R/O`, `O/O`) against all 8 frozen Golden Fixtures (`0.00e+0` RMS diff), Mode A & B partial preservation, multi-block/multi-SR/telemetry invariance, and `structuralLock`.
-- `scripts/worklet-smoke.mjs` (Headless Chromium): Stage 1 (`OfflineAudioContext` DSP & IPC buffer-return round-trips) + Stage 2 (real `AudioContext` sustained streaming @ 48 kHz for FFT 2048 & FFT 4096).
+- `src/tests/mode-c.test.ts` (**25 tests**, M2.2): Comprehensive validation of Mode C selective sub-harmonic attenuation — unity mask neutrality, $f_0/2$ & $f_0/3$ lattice attenuation, isolated partial behavior, clean vibrato (`100 cents`) & clean breath transparency, transient burst rejection, pitch-jump/pause trajectory resets, harmonic protection, strict gain bounds (`maxAttenuationDb`, DC/Nyquist = `1.0`), Mode A/B/C state isolation, zero Mode C overhead on A/B, offline/streaming/block-size/telemetry/backend invariance, explicit `TimingSource` contract, and SHA-256 parity across 7 experimental fixtures (`fixtures/experimental/m2_2/`).
+- `scripts/worklet-smoke.mjs` (Headless Chromium, M2.2 hardened): Stage 1 (`OfflineAudioContext` Mode B & Mode C DSP + IPC buffer-return round-trips) + Stage 2 (5 real `AudioContext` sustained streaming runs for Mode B & Mode C @ FFT 2048 & 4096 with live `AnalyserNode` RMS probe before `muteGain(0)`, `onprocessorerror === 0`, `>= 0.5 s` elapsed audio time, monotonic `frameIndex`, and honest `timingSource: 'unavailable'`).
 
-Full M1.1 and M2.1 benchmark tables and mathematical derivations are documented in [`M1_1_RESULTS.md`](./M1_1_RESULTS.md), [`M2_1_RESULTS.md`](./M2_1_RESULTS.md), [`YIN_FFT_DERIVATION.md`](./YIN_FFT_DERIVATION.md), [`NOISE_FLOOR_OPTIMIZATION.md`](./NOISE_FLOOR_OPTIMIZATION.md), and [`GOLDEN_FIXTURES.md`](./GOLDEN_FIXTURES.md).
+### 2.5 M2.2 Objective Mode A vs Mode B vs Mode C Comparison (Matched Attenuation)
+
+Measured via `npm run benchmark:full` (`benchmarks/m2_2_results.json`, 48 kHz / FFT 2048, `O/O` backend). At 48 kHz / FFT 2048, Mode C adds **`+0.095 ms`** per frame over Mode B (`0.512 ms` vs `0.417 ms`, **`15.8× RT`** — 2.1× better than the `< 0.20 ms` budget) with `0/750` 128-sample exceedances in `scalar`/`off` (`1/750` in `full`).
+
+| Scenario | Mode A (Ref) | Mode B (Mask) | Mode C (Selective) | Key Objective Observation |
+|---|---|---|---|---|
+| `f0/2` rough + 0.14 breath (matched 10 dB) | Resid `-3.44 dB` · SDR `15.77` · `77.9%` bins | Resid `-2.77 dB` · SDR `15.87` · `78.8%` bins | **Resid `-1.39 dB` · SDR `16.17` · `44.8%` bins** | Mode C preserves `+1.38 dB` more breath & highest SDR |
+| `f0/3` rough + 0.14 breath (matched 10 dB) | Resid `-3.52 dB` · SDR `15.52` · `78.6%` bins | Resid `-3.13 dB` · **SDR `15.75`** · `79.1%` bins | **Resid `-1.58 dB`** · SDR `15.63` · **`47.0%` bins** | Mode C preserves `+1.55 dB` breath; Mode B edges SDR by `+0.12 dB` |
+| `f0/3` rough + 80c vibrato + breath (matched 8 dB) | **Harm `-0.21 dB` · SDR `13.91`** · `85.5%` bins | Harm `-1.12 dB` · SDR `12.22` · `98.7%` bins | Harm `-0.66 dB` · **Resid `-0.69 dB`** · `34.6%` bins | **Mode A wins SDR** under wide vibrato + heavy roughness |
+| Isolated `2.5·f0` + breath (matched 10 dB) | Resid `-3.32 dB` · SDR `21.59` · `77.9%` bins | Resid `-2.66 dB` · SDR `22.17` · `78.8%` bins | **Resid `-0.73 dB` · SDR `24.12` · `54.9%` bins** | Mode C wins by `+1.95 dB` SDR & `+1.93 dB` breath |
+| Clean 100c Vibrato (`amt=65, adapt=75`) | Err `-29.63 dBFS` · `88.3%` bins | Err `-28.46 dBFS` · `99.5%` bins | **Err `-46.97 dBFS` · `1.3%` bins** | Mode C is `+18.5 dB` cleaner (`76×` fewer bins) |
+| Clean Breathy Voice (`amt=65, adapt=75`) | Err `-48.32 dBFS` · `73.1%` bins | Err `-45.25 dBFS` · `89.6%` bins | **Err `-62.88 dBFS` · `7.8%` bins** | Mode C is `+17.6 dB` cleaner |
+| Default Settings on `f0/3` + 35c vib + breath | Atten `2.83 dB` · SDR `9.18` | Atten `4.28 dB` · SDR `10.57` | **Atten `6.97 dB` · SDR `12.91` · `39.5%` bins** | Strongest default balance on moderate vibrato roughness |
+
+Full milestone reports and derivations are documented in [`M1_1_RESULTS.md`](./M1_1_RESULTS.md), [`M2_1_RESULTS.md`](./M2_1_RESULTS.md), [`M2_2_RESULTS.md`](./M2_2_RESULTS.md), [`MODE_C_ALGORITHM.md`](./MODE_C_ALGORITHM.md), [`ROUGHNESS_EVIDENCE.md`](./ROUGHNESS_EVIDENCE.md), [`PERCEPTUAL_EVALUATION.md`](./PERCEPTUAL_EVALUATION.md), [`YIN_FFT_DERIVATION.md`](./YIN_FFT_DERIVATION.md), [`NOISE_FLOOR_OPTIMIZATION.md`](./NOISE_FLOOR_OPTIMIZATION.md), and [`GOLDEN_FIXTURES.md`](./GOLDEN_FIXTURES.md).
 
 ---
 
@@ -89,14 +105,16 @@ Full M1.1 and M2.1 benchmark tables and mathematical derivations are documented 
 2. **Low-Bass Clamping at FFT 1024**: At 48 kHz / FFT 1024, `supportedMinFreqHz ≈ 75.7 Hz` (`151.4 Hz` at 96 kHz). Now transparently clamped and surfaced in `DiagnosticsBar`.
 3. **Extreme Low-Pitch Growl (`F0 < 100 Hz` with Strong FM/Sub-Harmonics)**: Consistent with Fabig & Janer Section 6, harmonic spacing (`< 100 Hz`) approaches the Kaiser-Bessel main-lobe width at `FFT = 2048`.
 4. **Severe Period Doubling Where Sub-Harmonics Exceed Primary Harmonics (`subLevel > 0.85`)**: The acoustic stimulus becomes genuinely ambiguous with an octave-lower fundamental.
-5. **Strong Wide Vibrato (`> 100 cents`)**: Mode B's global inter-harmonic attenuation slightly attenuates wide FM sidebands (`-0.30 dB` energy delta at 120 cents); targeted sub-harmonic notching is scoped for M2.
-6. **Monophonic Assumption**: Polyphonic mixes or heavy reverb tails reduce pitch confidence (triggering graceful EAC retreat toward neutral).
+5. **Strong Wide Vibrato (`>= 80–100 cents`)**: Mode B attenuates wide FM sidebands globally (`-1.12 dB` harmonic delta at 80 cents), whereas Mode C stays transparent on clean 100-cent vibrato (`-46.97 dBFS`) but requires high `Amount` (`~99%`) to match 8 dB attenuation when wide 80-cent vibrato co-occurs with heavy $f_0/3$ roughness (where Mode A achieves the highest SDR).
+6. **Purely Stochastic Hoarseness & Extreme Attenuation**: Because Mode C requires tonal sub-harmonic evidence and caps attenuation via `maxAttenuationDb` (default `24 dB`), purely stochastic non-lattice hoarseness or extreme `> 24 dB` suppression may still favor Mode A or Mode B.
+7. **Monophonic Assumption**: Polyphonic mixes or heavy reverb tails reduce pitch confidence (triggering graceful EAC retreat toward neutral).
 
 ---
 
 ## 4. Conclusions Requiring Human Auditory Evaluation
 
-Objective spectral metrics confirm that both algorithms cleanly separate and attenuate sub-harmonics while preserving primary partials and residual noise floors. However, the following questions **cannot be settled objectively** and require controlled blind A/B listening tests on real recorded vocal performances:
-- Whether **Mode B's** phase-preserving soft masking sounds more organic and less "phasey/sinusoidal" than **Mode A's** harmonic peak rendering on expressive rock/jazz vocals.
-- Optimal perceptual balance between `Residual Preserve`, `Attack/Release`, and `Adaptive` sensitivity across different vocal timbres (breathy mezzo, pressed baritone, chest growl, fry).
+Objective spectral metrics confirm that Modes A, B, and C exhibit distinct, reproducible trade-offs across residual preservation, harmonic stability, and clean-signal transparency. However, the following questions **cannot be settled objectively** and require controlled blind A/B/C listening sessions on real recorded vocal performances (supported in-app via `BlindListeningLab` and documented in [`PERCEPTUAL_EVALUATION.md`](./PERCEPTUAL_EVALUATION.md)):
+- Whether **Mode C's** selective raised-cosine notching sounds perceptually more natural and less metallic/sinusoidal than **Mode A** and **Mode B** across real jazz, pop, soul, and rock vocal recordings, or whether localized notches introduce audible timbral modulation on unsteady roughness.
+- Whether **Mode C** should remain an experimental alternative or be promoted to default in a future milestone.
+- Optimal perceptual defaults for `Selectivity`, `Persistence`, `Vibrato Protect`, `Lattice Confidence`, `Residual Preserve`, and `Attack/Release` across diverse vocal registers and microphones.
 - Audibility of `42.7 ms` (`FFT = 2048`) latency during live microphone monitoring versus studio post-production playback.

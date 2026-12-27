@@ -10,11 +10,13 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { AudioEngine } from '../../audio/AudioEngine';
+import { SweetnessAlgorithm } from '../../dsp/engine/Parameters';
 
 interface SpectrumAnalyzerProps {
   audioEngine: AudioEngine;
   bandLowHz: number;
   bandHighHz: number;
+  algorithm: SweetnessAlgorithm;
 }
 
 const MIN_FREQ = 50;
@@ -43,6 +45,7 @@ export const SpectrumAnalyzer: React.FC<SpectrumAnalyzerProps> = ({
   audioEngine,
   bandLowHz,
   bandHighHz,
+  algorithm,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -60,8 +63,8 @@ export const SpectrumAnalyzer: React.FC<SpectrumAnalyzerProps> = ({
   const layersRef = useRef({ showOriginal, showProcessed, showPeaks, showMask });
   layersRef.current = { showOriginal, showProcessed, showPeaks, showMask };
 
-  const bandRef = useRef({ bandLowHz, bandHighHz });
-  bandRef.current = { bandLowHz, bandHighHz };
+  const bandRef = useRef({ bandLowHz, bandHighHz, algorithm });
+  bandRef.current = { bandLowHz, bandHighHz, algorithm };
 
   useEffect(() => {
     let rafId = 0;
@@ -279,9 +282,24 @@ export const SpectrumAnalyzer: React.FC<SpectrumAnalyzerProps> = ({
         ctx.stroke();
       }
 
-      // 4. Harmonic Peaks (emerald circles) & Sub-Harmonic Candidates (orange squares)
+      // 4. Harmonic Protection Zones (Mode C), Harmonic Peaks & Sub-Harmonic / Candidate Peaks
       if (drawPk) {
-        // Harmonic peaks
+        const isModeC = bandRef.current.algorithm === 'C';
+
+        // Dynamic Harmonic Protection Zones (Mode C)
+        if (isModeC && diag.harmonicProtCount > 0) {
+          ctx.fillStyle = 'rgba(34, 197, 94, 0.08)';
+          for (let m = 0; m < diag.harmonicProtCount; m++) {
+            const lo = diag.harmonicProtLowHz[m];
+            const hi = diag.harmonicProtHighHz[m];
+            if (hi < MIN_FREQ || lo > MAX_FREQ || hi <= lo) continue;
+            const x1 = freqToX(lo, padLeft, plotW);
+            const x2 = freqToX(hi, padLeft, plotW);
+            ctx.fillRect(x1, padTop, Math.max(1, x2 - x1), plotH);
+          }
+        }
+
+        // Harmonic peaks (emerald circles)
         ctx.fillStyle = '#22C55E';
         ctx.strokeStyle = 'rgba(34, 197, 94, 0.45)';
         ctx.lineWidth = 1;
@@ -296,18 +314,71 @@ export const SpectrumAnalyzer: React.FC<SpectrumAnalyzerProps> = ({
           ctx.fill();
         }
 
-        // Sub-harmonic candidates (square markers as in Fabig & Janer Fig. 1)
-        ctx.strokeStyle = '#F97316';
-        ctx.fillStyle = 'rgba(249, 115, 22, 0.25)';
-        ctx.lineWidth = 1.3;
-        for (let i = 0; i < diag.subHarmonicPeakCount; i++) {
-          const f = diag.subHarmonicPeakFreqs[i];
-          const db = diag.subHarmonicPeakDb[i];
-          if (f < MIN_FREQ || f > MAX_FREQ || db < MIN_DB) continue;
-          const x = freqToX(f, padLeft, plotW);
-          const y = dbToY(db, padTop, plotH);
-          ctx.fillRect(x - 3.2, y - 3.2, 6.4, 6.4);
-          ctx.strokeRect(x - 3.2, y - 3.2, 6.4, 6.4);
+        if (isModeC && diag.candidatePeakCount > 0) {
+          // Mode C: Distinguish Approved candidates (burnt-orange filled squares + confidence)
+          // vs Rejected candidates (muted gray hollow squares)
+          for (let i = 0; i < diag.candidatePeakCount; i++) {
+            const f = diag.candidatePeakFreqs[i];
+            const db = diag.candidatePeakDb[i];
+            const conf = diag.candidatePeakConf[i];
+            const approved = diag.candidatePeakApproved[i] > 0.5;
+            if (f < MIN_FREQ || f > MAX_FREQ || db < MIN_DB) continue;
+            const x = freqToX(f, padLeft, plotW);
+            const y = dbToY(db, padTop, plotH);
+
+            if (approved) {
+              const half = 3.0 + Math.min(2.2, conf * 2.2);
+              ctx.strokeStyle = '#F97316';
+              ctx.fillStyle = `rgba(249, 115, 22, ${0.22 + 0.45 * conf})`;
+              ctx.lineWidth = 1.5;
+              ctx.fillRect(x - half, y - half, half * 2, half * 2);
+              ctx.strokeRect(x - half, y - half, half * 2, half * 2);
+            } else {
+              ctx.strokeStyle = 'rgba(156, 163, 175, 0.65)';
+              ctx.lineWidth = 1.1;
+              ctx.strokeRect(x - 2.8, y - 2.8, 5.6, 5.6);
+            }
+          }
+        } else {
+          // Mode A / B: Sub-harmonic candidates (square markers as in Fabig & Janer Fig. 1)
+          ctx.strokeStyle = '#F97316';
+          ctx.fillStyle = 'rgba(249, 115, 22, 0.25)';
+          ctx.lineWidth = 1.3;
+          for (let i = 0; i < diag.subHarmonicPeakCount; i++) {
+            const f = diag.subHarmonicPeakFreqs[i];
+            const db = diag.subHarmonicPeakDb[i];
+            if (f < MIN_FREQ || f > MAX_FREQ || db < MIN_DB) continue;
+            const x = freqToX(f, padLeft, plotW);
+            const y = dbToY(db, padTop, plotH);
+            ctx.fillRect(x - 3.2, y - 3.2, 6.4, 6.4);
+            ctx.strokeRect(x - 3.2, y - 3.2, 6.4, 6.4);
+          }
+        }
+
+        // Mode C lattice hypothesis indicator inside top-right corner of plot
+        if (isModeC && (diag.modeCF02Conf > 0.15 || diag.modeCF03Conf > 0.15 || diag.modeCApprovedCount > 0)) {
+          const hyp =
+            diag.modeCDominantHypothesis === 1
+              ? 'LATTICE F0/2'
+              : diag.modeCDominantHypothesis === 2
+                ? 'LATTICE F0/3'
+                : diag.modeCDominantHypothesis === 3
+                  ? 'LATTICE F0/2+F0/3'
+                  : 'SELECTIVE ACTIVE';
+          const badgeText = `${hyp} · ${diag.modeCApprovedCount}/${diag.modeCCandidateCount} APPR`;
+          ctx.font = '10px "IBM Plex Mono", monospace';
+          const bw = ctx.measureText(badgeText).width + 12;
+          const bx = padLeft + plotW - bw - 8;
+          const by = padTop + 8;
+          ctx.fillStyle = 'rgba(21, 23, 26, 0.88)';
+          ctx.fillRect(bx, by, bw, 18);
+          ctx.strokeStyle = '#F97316';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, 17);
+          ctx.fillStyle = '#FDBA74';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badgeText, bx + 6, by + 9.5);
         }
       }
 

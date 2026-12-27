@@ -14,7 +14,7 @@
  *   accounting (`buffersSentCount`, `buffersReturnedCount`, `droppedVisualFrames`).
  */
 
-import { MAX_DIAG_PEAKS, TelemetryMode } from '../dsp/engine/Diagnostics';
+import { MAX_DIAG_HARM_PROT, MAX_DIAG_PEAKS, TelemetryMode, TimingSource } from '../dsp/engine/Diagnostics';
 import { VeludoParameters } from '../dsp/engine/Parameters';
 import {
   SCALAR_INDEX,
@@ -146,11 +146,13 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
           }
           break;
         case 'sync': {
+          const timingSource: TimingSource = this.clockAvailable ? 'high-res' : 'unavailable';
           const ack: WorkletSyncAckMessage = {
             type: 'syncAck',
             id: typeof msg.id === 'number' ? msg.id : 0,
             params: this.engine.getParameters(),
             telemetryMode: this.telemetryMode,
+            timingSource,
             timingAvailable: this.clockAvailable,
             quantumCount: this.quantumCount,
             buffersSentCount: this.buffersSentCount,
@@ -330,6 +332,20 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
     sc[SCALAR_INDEX.outputRmsDb] = d.outputRmsDb;
     sc[SCALAR_INDEX.levelMatchGainDb] = d.levelMatchGainDb;
     sc[SCALAR_INDEX.numBins] = d.numBins;
+    sc[SCALAR_INDEX.modeCRoughnessConf] = d.modeCRoughnessConf;
+    sc[SCALAR_INDEX.modeCF02Conf] = d.modeCF02Conf;
+    sc[SCALAR_INDEX.modeCF03Conf] = d.modeCF03Conf;
+    sc[SCALAR_INDEX.modeCDominantHypothesis] = d.modeCDominantHypothesis;
+    sc[SCALAR_INDEX.modeCCandidateCount] = d.modeCCandidateCount;
+    sc[SCALAR_INDEX.modeCApprovedCount] = d.modeCApprovedCount;
+    sc[SCALAR_INDEX.modeCRejectedCount] = d.modeCRejectedCount;
+    sc[SCALAR_INDEX.modeCTrajectoryCount] = d.modeCTrajectoryCount;
+    sc[SCALAR_INDEX.modeCVibratoProtectLevel] = d.modeCVibratoProtectLevel;
+    sc[SCALAR_INDEX.modeCVibratoDepthCents] = d.modeCVibratoDepthCents;
+    sc[SCALAR_INDEX.modeCRemovedEnergyRatio] = d.modeCRemovedEnergyRatio;
+    sc[SCALAR_INDEX.modeCAffectedBinsPct] = d.modeCAffectedBinsPct;
+    sc[SCALAR_INDEX.modeCMeanAttenDb] = d.modeCMeanAttenDb;
+    sc[SCALAR_INDEX.modeCMaxAttenDb] = d.modeCMaxAttenDb;
 
     if (spectralBuf !== null) {
       const sp = new Float32Array(spectralBuf);
@@ -341,6 +357,12 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
       const offHDb = SPECTRAL_OFFSETS.harmonicPeakDb;
       const offSFreq = SPECTRAL_OFFSETS.subHarmonicPeakFreqs;
       const offSDb = SPECTRAL_OFFSETS.subHarmonicPeakDb;
+      const offCFreq = SPECTRAL_OFFSETS.candidatePeakFreqs;
+      const offCDb = SPECTRAL_OFFSETS.candidatePeakDb;
+      const offCConf = SPECTRAL_OFFSETS.candidatePeakConf;
+      const offCAppr = SPECTRAL_OFFSETS.candidatePeakApproved;
+      const offHPLo = SPECTRAL_OFFSETS.harmonicProtLowHz;
+      const offHPHi = SPECTRAL_OFFSETS.harmonicProtHighHz;
 
       for (let k = 0; k < numBins; k++) {
         sp[k] = d.originalMagDb[k];
@@ -350,6 +372,8 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
       }
       const hCnt = Math.min(d.harmonicPeakCount, MAX_DIAG_PEAKS);
       const sCnt = Math.min(d.subHarmonicPeakCount, MAX_DIAG_PEAKS);
+      const cCnt = Math.min(d.candidatePeakCount, MAX_DIAG_PEAKS);
+      const hpCnt = Math.min(d.harmonicProtCount, MAX_DIAG_HARM_PROT);
       for (let i = 0; i < hCnt; i++) {
         sp[offHFreq + i] = d.harmonicPeakFreqs[i];
         sp[offHDb + i] = d.harmonicPeakDb[i];
@@ -358,9 +382,20 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
         sp[offSFreq + i] = d.subHarmonicPeakFreqs[i];
         sp[offSDb + i] = d.subHarmonicPeakDb[i];
       }
+      for (let i = 0; i < cCnt; i++) {
+        sp[offCFreq + i] = d.candidatePeakFreqs[i];
+        sp[offCDb + i] = d.candidatePeakDb[i];
+        sp[offCConf + i] = d.candidatePeakConf[i];
+        sp[offCAppr + i] = d.candidatePeakApproved[i];
+      }
+      for (let i = 0; i < hpCnt; i++) {
+        sp[offHPLo + i] = d.harmonicProtLowHz[i];
+        sp[offHPHi + i] = d.harmonicProtHighHz[i];
+      }
     }
 
     const timingAvailable = this.clockAvailable && Number.isFinite(tStart);
+    const timingSource: TimingSource = timingAvailable ? 'high-res' : 'unavailable';
     const tBeforePost = timingAvailable ? workletNowMs() : Number.NaN;
     const prepMs =
       timingAvailable && Number.isFinite(tAfterDsp) && Number.isFinite(tBeforePost)
@@ -383,6 +418,11 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
       harmonicPeakCount: spectralBuf !== null ? Math.min(d.harmonicPeakCount, MAX_DIAG_PEAKS) : 0,
       subHarmonicPeakCount:
         spectralBuf !== null ? Math.min(d.subHarmonicPeakCount, MAX_DIAG_PEAKS) : 0,
+      candidatePeakCount:
+        spectralBuf !== null ? Math.min(d.candidatePeakCount, MAX_DIAG_PEAKS) : 0,
+      harmonicProtCount:
+        spectralBuf !== null ? Math.min(d.harmonicProtCount, MAX_DIAG_HARM_PROT) : 0,
+      timingSource,
       timingAvailable,
       quantumBudgetMs,
       quantumDspMs: timingAvailable ? quantumDspMs : Number.NaN,

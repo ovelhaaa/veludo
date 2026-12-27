@@ -1,5 +1,5 @@
 /**
- * VELUDO M1.1.1 / M2.1 — Headless Chromium AudioWorklet Verification Suite
+ * VELUDO M2.2 — Headless Chromium AudioWorklet Verification Suite
  *
  * Uses the centralized telemetry protocol (`src/dsp/engine/telemetrySchema.json`) so
  * buffer names and scalar indices can never drift from `VeludoWorklet.ts`.
@@ -8,19 +8,24 @@
  *   Stage 1 — `OfflineAudioContext` DSP & IPC Verification (NOT a real-time deadline proof):
  *     1. Loads the compiled `VeludoWorklet*.js` module and instantiates `veludo-processor`.
  *     2. Synchronizes parameters explicitly via `sync` / `syncAck` before rendering.
- *     3. Verifies finite, non-silent, bounded output.
- *     4. Verifies diagnostics reception and detected F0 compatible with the 220 Hz test signal.
- *     5. Verifies measurable audio delta between `amount: 0` (neutral) and `amount: 100` (active).
- *     6. Verifies transferable buffer return & reuse (`buffersReturnedCount > 0`, zero dropped frames).
- *     7. Verifies all three telemetry modes: `'full'` (spectralBuffer non-null), `'scalar'`
- *        (spectralBuffer null), and `'off'` (zero diagnostics messages emitted).
- *     8. Verifies zero browser `pageerror` / runtime exceptions.
+ *     3. Verifies finite, non-silent, bounded output for Mode B and Mode C.
+ *     4. Verifies diagnostics reception, detected F0 (~220 Hz), and Mode C lattice/candidate telemetry.
+ *     5. Verifies measurable audio delta between `amount: 0` (neutral) and `amount: 100` (active)
+ *        for both Mode B and Mode C.
+ *     6. Verifies transferable buffer return & reuse (`buffersReturnedCount > 0`).
+ *     7. Verifies all three telemetry modes: `'full'`, `'scalar'`, and `'off'`.
+ *     8. Verifies zero browser `pageerror` / processor errors.
  *
- *   Stage 2 — Real `AudioContext` Streaming Check (sustained playback in Chromium):
- *     - Feeds a sustained synthetic signal (~1.0 s) into a real `AudioContext` + `AudioWorkletNode`
- *       under `'full'` and `'off'` telemetry modes, measuring UI responsiveness (rAF delta)
- *       and honestly reporting available quantum timing / clock availability without fabricating
- *       metrics if Chromium restricts `performance.now` inside `AudioWorkletGlobalScope`.
+ *   Stage 2 — Real `AudioContext` Streaming Check (hardened in M2.2 Section 5.4):
+ *     - Feeds a sustained synthetic signal into a real `AudioContext` + `AudioWorkletNode`
+ *       under `'full'`, `'scalar'`, and `'off'` (Mode B) plus Mode C `'full'`.
+ *     - Probes live audio output RMS BEFORE `muteGain(0)` via `AnalyserNode` to verify active,
+ *       non-silent audio flow through the worklet graph.
+ *     - Listens to `node.onprocessorerror` and fails immediately if any worklet error occurs.
+ *     - Asserts `ctx.currentTime > 0.5s`, strictly advancing `frameIndex`, `diagCount >= 10`
+ *       in `'full'` and `'scalar'`, and `0` in `'off'`.
+ *     - Explicitly reports `timingSource` ('high-res' | 'unavailable') honestly without ever
+ *       claiming zero hardware dropouts from `requestAnimationFrame` delta alone.
  */
 
 import http from 'node:http';
@@ -133,11 +138,9 @@ async function run() {
           for (let i = 0; i < length; i++) {
             const t = i / sr;
             let s = 0;
-            // Harmonic series (m = 1..8)
             for (let m = 1; m <= 8; m++) {
               s += (0.24 / m) * Math.sin(2 * Math.PI * f0 * m * t);
             }
-            // Period-tripling sub-harmonics ((k + 1/3)f0 and (k + 2/3)f0)
             for (let k = 1; k <= 5; k++) {
               s += (0.09 / k) * Math.sin(2 * Math.PI * (f0 * (k + 1 / 3)) * t);
               s += (0.08 / k) * Math.sin(2 * Math.PI * (f0 * (k + 2 / 3)) * t);
@@ -185,11 +188,17 @@ async function run() {
             processorOptions: { initialParams: params },
           });
 
+          let processorErrors = 0;
+          node.onprocessorerror = () => {
+            processorErrors++;
+          };
+
           let diagMessages = 0;
           let spectralBuffersReceived = 0;
           let nullSpectralBuffers = 0;
           let lastSampleRate = 0;
           let lastF0 = 0;
+          let lastTimingSource = 'unavailable';
           let lastTimingAvailable = false;
           let lastQuantumDspMs = Number.NaN;
           let lastQuantumTelemetryMs = Number.NaN;
@@ -197,6 +206,9 @@ async function run() {
           let maxBuffersReturned = 0;
           let maxBuffersSent = 0;
           let maxDroppedFrames = 0;
+          let maxModeCF03Conf = 0;
+          let maxModeCApprovedCount = 0;
+          let maxModeCAffectedBinsPct = 0;
 
           node.port.onmessage = (ev) => {
             const msg = ev.data;
@@ -207,6 +219,14 @@ async function run() {
             const sc = new Float64Array(scalarBuf);
             lastSampleRate = sc[idx.sampleRate];
             if (sc[idx.f0] > 0) lastF0 = sc[idx.f0];
+            if (sc[idx.modeCF03Conf] > maxModeCF03Conf) maxModeCF03Conf = sc[idx.modeCF03Conf];
+            if (sc[idx.modeCApprovedCount] > maxModeCApprovedCount) {
+              maxModeCApprovedCount = sc[idx.modeCApprovedCount];
+            }
+            if (sc[idx.modeCAffectedBinsPct] > maxModeCAffectedBinsPct) {
+              maxModeCAffectedBinsPct = sc[idx.modeCAffectedBinsPct];
+            }
+            lastTimingSource = msg.timingSource || 'unavailable';
             lastTimingAvailable = Boolean(msg.timingAvailable);
             lastQuantumDspMs = msg.quantumDspMs;
             lastQuantumTelemetryMs = msg.quantumTelemetryMs;
@@ -224,7 +244,6 @@ async function run() {
               nullSpectralBuffers++;
             }
 
-            // Return transferable buffers back to worklet pool using canonical field names
             const transfers = [scalarBuf];
             const ret = {
               type: msgTypes.returnBuffers,
@@ -246,8 +265,6 @@ async function run() {
           node.connect(ctx.destination);
           source.start(0);
 
-          // Schedule deterministic suspend checkpoints so the main thread event loop can
-          // receive diagnostics and return pooled transferable ArrayBuffers mid-render.
           const checkpoints = [0.15, 0.3, 0.45];
           for (const tSec of checkpoints) {
             ctx.suspend(tSec).then(async () => {
@@ -258,7 +275,6 @@ async function run() {
           }
 
           const rendered = await ctx.startRendering();
-          // Allow final MessagePort messages to flush and verify post-render state
           await new Promise((r) => setTimeout(r, 25));
           const postSync = await sendSync(node, 2);
 
@@ -280,11 +296,16 @@ async function run() {
             rms: Math.sqrt(rmsSq / out.length),
             peak,
             nonFinite,
+            processorErrors,
             diagMessages,
             spectralBuffersReceived,
             nullSpectralBuffers,
             lastSampleRate,
             lastF0,
+            maxModeCF03Conf,
+            maxModeCApprovedCount,
+            maxModeCAffectedBinsPct,
+            lastTimingSource,
             lastTimingAvailable,
             lastQuantumDspMs,
             lastQuantumTelemetryMs,
@@ -298,7 +319,17 @@ async function run() {
           };
         }
 
-        // Stage 1: OfflineAudioContext DSP & IPC verification
+        function computeRmsDiff(a, b) {
+          let diffSq = 0;
+          const nComp = Math.min(a.length, b.length);
+          for (let i = 0; i < nComp; i++) {
+            const d = a[i] - b[i];
+            diffSq += d * d;
+          }
+          return Math.sqrt(diffSq / Math.max(1, nComp));
+        }
+
+        // Stage 1: OfflineAudioContext DSP & IPC verification (Mode B + Mode C)
         const neutralRes = await runOfflineCase(
           { algorithm: 'B', amount: 0, adaptive: 0, residualPreserve: 0, fftSize: 2048 },
           'full',
@@ -319,18 +350,25 @@ async function run() {
           'off',
           40
         );
+        const modeCNeutralRes = await runOfflineCase(
+          { algorithm: 'C', amount: 0, adaptive: 0, fftSize: 2048 },
+          'full',
+          40
+        );
+        const modeCActiveRes = await runOfflineCase(
+          { algorithm: 'C', amount: 100, adaptive: 0, fftSize: 2048 },
+          'full',
+          40
+        );
 
-        // Compute RMS delta between neutral (amount=0) and active (amount=100) outputs
-        let diffSq = 0;
-        const nComp = Math.min(neutralRes.samples.length, activeRes.samples.length);
-        for (let i = 0; i < nComp; i++) {
-          const d = activeRes.samples[i] - neutralRes.samples[i];
-          diffSq += d * d;
-        }
-        const paramChangeDeltaRms = Math.sqrt(diffSq / Math.max(1, nComp));
+        const paramChangeDeltaRms = computeRmsDiff(neutralRes.samples, activeRes.samples);
+        const modeCParamChangeDeltaRms = computeRmsDiff(
+          modeCNeutralRes.samples,
+          modeCActiveRes.samples
+        );
 
-        // Stage 2: Real AudioContext streaming check (sustained ~1.0s)
-        async function runRealtimeStreamingCheck(telemetryMode, fftSize) {
+        // Stage 2: Hardened Real AudioContext streaming check (Section 5.4)
+        async function runRealtimeStreamingCheck(algorithm, telemetryMode, fftSize) {
           const ctx = new AudioContext({ sampleRate: 48000 });
           if (ctx.state === 'suspended') {
             await ctx.resume();
@@ -347,21 +385,31 @@ async function run() {
             numberOfOutputs: 1,
             outputChannelCount: [1],
             processorOptions: {
-              initialParams: { algorithm: 'B', amount: 75, adaptive: 60, fftSize },
+              initialParams: { algorithm, amount: 75, adaptive: 60, fftSize },
             },
           });
 
+          let processorErrors = 0;
+          node.onprocessorerror = () => {
+            processorErrors++;
+          };
+
           let diagCount = 0;
+          let timingSource = 'unavailable';
           let timingAvailable = false;
           let maxQuantumMs = Number.NaN;
           let deadlineExceeded = 0;
           let quantumCount = 0;
           let droppedVisualFrames = 0;
+          let firstFrameIndex = -1;
+          let lastFrameIndex = -1;
+          let frameIndexMonotonic = true;
 
           node.port.onmessage = (ev) => {
             const msg = ev.data;
             if (!msg || msg.type !== msgTypes.diagnostics) return;
             diagCount++;
+            timingSource = msg.timingSource || 'unavailable';
             timingAvailable = Boolean(msg.timingAvailable);
             if (Number.isFinite(msg.quantumMaxMs)) maxQuantumMs = msg.quantumMaxMs;
             deadlineExceeded = msg.quantumDeadlineExceeded;
@@ -370,6 +418,14 @@ async function run() {
 
             const scalarBuf = msg[fields.scalarBuffer];
             const spectralBuf = msg[fields.spectralBuffer];
+            const sc = new Float64Array(scalarBuf);
+            const fIdx = sc[idx.frameIndex];
+            if (firstFrameIndex < 0) firstFrameIndex = fIdx;
+            if (lastFrameIndex >= 0 && fIdx < lastFrameIndex) {
+              frameIndexMonotonic = false;
+            }
+            lastFrameIndex = fIdx;
+
             const transfers = [scalarBuf];
             const ret = {
               type: msgTypes.returnBuffers,
@@ -383,25 +439,40 @@ async function run() {
           };
 
           node.port.postMessage({ type: msgTypes.setTelemetryMode, mode: telemetryMode });
+          node.port.postMessage({ type: msgTypes.setTelemetryHz, hz: 30 });
           await sendSync(node, 100);
 
-          // Mute sink via GainNode(0) so headless audio never clips speakers while still pulling the graph
+          // Probe live output RMS via AnalyserNode BEFORE muteGain(0) so we prove real audio flows!
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 1024;
           const muteGain = ctx.createGain();
           muteGain.gain.value = 0;
+
           source.connect(node);
-          node.connect(muteGain);
+          node.connect(analyser);
+          analyser.connect(muteGain);
           muteGain.connect(ctx.destination);
           source.start();
 
-          // Measure UI responsiveness (requestAnimationFrame max delta) over ~800 ms
+          const probeBuf = new Float32Array(analyser.fftSize);
+          let maxObservedOutputRms = 0;
+          let nonSilentProbeCount = 0;
           const rafDeltas = [];
+
           await new Promise((resolve) => {
             const start = performance.now();
             let prev = start;
             function step(now) {
               rafDeltas.push(now - prev);
               prev = now;
-              if (now - start >= 800) {
+              analyser.getFloatTimeDomainData(probeBuf);
+              let sq = 0;
+              for (let i = 0; i < probeBuf.length; i++) sq += probeBuf[i] * probeBuf[i];
+              const rms = Math.sqrt(sq / probeBuf.length);
+              if (rms > maxObservedOutputRms) maxObservedOutputRms = rms;
+              if (rms > 0.005) nonSilentProbeCount++;
+
+              if (now - start >= 850) {
                 resolve();
               } else {
                 requestAnimationFrame(step);
@@ -410,30 +481,43 @@ async function run() {
             requestAnimationFrame(step);
           });
 
+          const elapsedAudioTimeSec = ctx.currentTime;
           const endSync = await sendSync(node, 101);
           source.stop();
           node.disconnect();
+          analyser.disconnect();
           await ctx.close();
 
           const maxRafMs = rafDeltas.length > 0 ? Math.max(...rafDeltas) : 0;
           return {
+            algorithm,
             fftSize,
             telemetryMode,
             sampleRate: ctx.sampleRate,
+            elapsedAudioTimeSec: Number(elapsedAudioTimeSec.toFixed(3)),
+            processorErrors,
+            maxObservedOutputRms: Number(maxObservedOutputRms.toFixed(4)),
+            nonSilentProbeCount,
             diagCount,
+            firstFrameIndex,
+            lastFrameIndex,
+            frameIndexAdvanced: lastFrameIndex > firstFrameIndex,
+            frameIndexMonotonic,
+            timingSource: endSync.timingSource || timingSource,
             timingAvailable: timingAvailable || endSync.timingAvailable,
             maxQuantumMs,
             deadlineExceeded,
             quantumCount: Math.max(quantumCount, endSync.quantumCount),
             droppedVisualFrames: Math.max(droppedVisualFrames, endSync.droppedVisualFrames),
-            maxRafDeltaMs: Number(maxRafMs.toFixed(2)),
+            uiMaxRafDeltaMs: Number(maxRafMs.toFixed(2)),
           };
         }
 
-        const rtFull2048 = await runRealtimeStreamingCheck('full', 2048);
-        const rtOff2048 = await runRealtimeStreamingCheck('off', 2048);
-        const rtFull4096 = await runRealtimeStreamingCheck('full', 4096);
-        const rtOff4096 = await runRealtimeStreamingCheck('off', 4096);
+        const rtBFull2048 = await runRealtimeStreamingCheck('B', 'full', 2048);
+        const rtBScalar2048 = await runRealtimeStreamingCheck('B', 'scalar', 2048);
+        const rtBOff2048 = await runRealtimeStreamingCheck('B', 'off', 2048);
+        const rtCFull2048 = await runRealtimeStreamingCheck('C', 'full', 2048);
+        const rtCFull4096 = await runRealtimeStreamingCheck('C', 'full', 4096);
 
         return {
           offline: {
@@ -441,13 +525,17 @@ async function run() {
             active: { ...activeRes, samples: undefined },
             scalar: { ...scalarRes, samples: undefined },
             off: { ...offRes, samples: undefined },
+            modeCNeutral: { ...modeCNeutralRes, samples: undefined },
+            modeCActive: { ...modeCActiveRes, samples: undefined },
             paramChangeDeltaRms,
+            modeCParamChangeDeltaRms,
           },
           realtimeStreaming: {
-            rtFull2048,
-            rtOff2048,
-            rtFull4096,
-            rtOff4096,
+            rtBFull2048,
+            rtBScalar2048,
+            rtBOff2048,
+            rtCFull2048,
+            rtCFull4096,
           },
         };
       },
@@ -459,14 +547,28 @@ async function run() {
       throw new Error(`Page errors detected: ${pageErrors.join('; ')}`);
     }
 
-    const { neutral, active, scalar, off, paramChangeDeltaRms } = result.offline;
+    const {
+      neutral,
+      active,
+      scalar,
+      off,
+      modeCNeutral,
+      modeCActive,
+      paramChangeDeltaRms,
+      modeCParamChangeDeltaRms,
+    } = result.offline;
 
     for (const [label, r] of [
       ['neutral', neutral],
       ['active', active],
       ['scalar', scalar],
       ['off', off],
+      ['modeCNeutral', modeCNeutral],
+      ['modeCActive', modeCActive],
     ]) {
+      if (r.processorErrors > 0) {
+        throw new Error(`[${label}] AudioWorklet processor errors: ${r.processorErrors}`);
+      }
       if (r.nonFinite > 0) {
         throw new Error(`[${label}] Non-finite samples produced: ${r.nonFinite}`);
       }
@@ -478,7 +580,6 @@ async function run() {
       }
     }
 
-    // Protocol & F0 verification (fixes M1.1 bug where index 1 was sampleRate!)
     if (active.diagMessages < 3) {
       throw new Error(`Expected >= 3 diagnostics frames in 'full' mode, got ${active.diagMessages}`);
     }
@@ -495,18 +596,29 @@ async function run() {
     }
     if (paramChangeDeltaRms < 0.005) {
       throw new Error(
-        `No measurable audio delta after parameter change (amount 0 -> 100): RMS=${paramChangeDeltaRms}`
+        `No measurable audio delta after Mode B parameter change (amount 0 -> 100): RMS=${paramChangeDeltaRms}`
       );
     }
-
-    // Buffer reuse verification
-    if (active.buffersReturnedCount < 1) {
+    if (modeCActive.appliedAlgorithm !== 'C') {
+      throw new Error(`Expected Mode C algorithm in syncAck, got ${modeCActive.appliedAlgorithm}`);
+    }
+    if (modeCParamChangeDeltaRms < 0.005) {
       throw new Error(
-        `Transferable telemetry buffers were not returned/reused (buffersReturnedCount=${active.buffersReturnedCount})`
+        `No measurable audio delta after Mode C parameter change (amount 0 -> 100): RMS=${modeCParamChangeDeltaRms}`
+      );
+    }
+    if (modeCActive.maxModeCF03Conf < 0.3 || modeCActive.maxModeCApprovedCount < 1) {
+      throw new Error(
+        `Mode C telemetry did not detect f0/3 lattice/candidates: f03Conf=${modeCActive.maxModeCF03Conf}, approved=${modeCActive.maxModeCApprovedCount}`
       );
     }
 
-    // Telemetry mode verification: full vs scalar vs off
+    if (active.buffersReturnedCount < 1 || modeCActive.buffersReturnedCount < 1) {
+      throw new Error(
+        `Transferable telemetry buffers were not returned/reused: modeB=${active.buffersReturnedCount}, modeC=${modeCActive.buffersReturnedCount}`
+      );
+    }
+
     if (active.spectralBuffersReceived < 1) {
       throw new Error(`'full' telemetry mode did not emit spectralBuffer`);
     }
@@ -519,9 +631,41 @@ async function run() {
       throw new Error(`'off' telemetry mode emitted ${off.diagMessages} messages (expected 0)`);
     }
 
-    console.log('Stage 1 (OfflineAudioContext — DSP & IPC) PASSED:', JSON.stringify(result.offline, null, 2));
+    // Assertions — Stage 2 (Hardened Real AudioContext Streaming Check, Section 5.4)
+    const rtEntries = Object.entries(result.realtimeStreaming);
+    for (const [label, r] of rtEntries) {
+      if (r.processorErrors > 0) {
+        throw new Error(`[Stage2:${label}] AudioWorklet processor error fired (${r.processorErrors})`);
+      }
+      if (r.elapsedAudioTimeSec < 0.5) {
+        throw new Error(`[Stage2:${label}] AudioContext time did not advance enough (${r.elapsedAudioTimeSec}s)`);
+      }
+      if (r.maxObservedOutputRms < 0.01 || r.nonSilentProbeCount < 3) {
+        throw new Error(
+          `[Stage2:${label}] Live output probe appears silent (maxRms=${r.maxObservedOutputRms}, nonSilentProbes=${r.nonSilentProbeCount})`
+        );
+      }
+      if (r.telemetryMode === 'off') {
+        if (r.diagCount !== 0) {
+          throw new Error(`[Stage2:${label}] 'off' mode emitted ${r.diagCount} diagnostics (expected 0)`);
+        }
+      } else {
+        if (r.diagCount < 10) {
+          throw new Error(
+            `[Stage2:${label}] Expected >= 10 diagnostics frames during ~0.85s streaming, got ${r.diagCount}`
+          );
+        }
+        if (!r.frameIndexAdvanced || !r.frameIndexMonotonic) {
+          throw new Error(
+            `[Stage2:${label}] Diagnostics frameIndex invalid: first=${r.firstFrameIndex}, last=${r.lastFrameIndex}, monotonic=${r.frameIndexMonotonic}`
+          );
+        }
+      }
+    }
+
+    console.log('Stage 1 (OfflineAudioContext — Mode B & C DSP/IPC) PASSED:', JSON.stringify(result.offline, null, 2));
     console.log(
-      'Stage 2 (Real AudioContext — Sustained Streaming Check) COMPLETED:',
+      'Stage 2 (Hardened Real AudioContext — Active Audio & Telemetry Check; NOT a hardware dropout proof) PASSED:',
       JSON.stringify(result.realtimeStreaming, null, 2)
     );
   } finally {

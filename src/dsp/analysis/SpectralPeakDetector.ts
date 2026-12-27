@@ -40,6 +40,8 @@ export class SpectralPeakDetector {
   public readonly peakPhase: Float64Array;
   public readonly peakBandwidthBins: Float64Array;
   public readonly peakProminenceDb: Float64Array;
+  public readonly peakCurvatureDb: Float64Array;
+  public readonly peakMinSideDropDb: Float64Array;
 
   private readonly refBackend: NoiseFloorReference;
   private readonly optBackend: NoiseFloorOptimized;
@@ -68,6 +70,8 @@ export class SpectralPeakDetector {
     this.peakPhase = new Float64Array(MAX_SPECTRAL_PEAKS);
     this.peakBandwidthBins = new Float64Array(MAX_SPECTRAL_PEAKS);
     this.peakProminenceDb = new Float64Array(MAX_SPECTRAL_PEAKS);
+    this.peakCurvatureDb = new Float64Array(MAX_SPECTRAL_PEAKS);
+    this.peakMinSideDropDb = new Float64Array(MAX_SPECTRAL_PEAKS);
 
     // ~150-200 Hz half-window for local noise floor estimation
     this.floorHalfWidth = Math.max(6, Math.min(18, Math.round(180 / this.binWidthHz)));
@@ -248,8 +252,12 @@ export class SpectralPeakDetector {
         this.peakMag[count] = interpMag;
         this.peakLogMagDb[count] = interpDb;
         this.peakPhase[count] = peakPh;
+        const dl = lCurr - lPrev;
+        const dr = lCurr - lNext;
         this.peakBandwidthBins[count] = leftDist + rightDist;
         this.peakProminenceDb[count] = promDb;
+        this.peakCurvatureDb[count] = 0.5 * (dl + dr);
+        this.peakMinSideDropDb[count] = dl < dr ? dl : dr;
         count++;
       }
     }

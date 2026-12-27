@@ -1,4 +1,4 @@
-# VELUDO — M1 DSP Reference & Scientific Traceability
+# VELUDO — M1 / M1.1 / M2.1 / M2.2 DSP Reference & Scientific Traceability
 
 Primary scientific reference:
 - Fabig, L.; Janer, J. (2004). *Transforming Singing Voice Expression – The Sweetness Effect*. Proc. 7th Int. Conf. on Digital Audio Effects (DAFx-04), Naples, Italy, pp. 1–6.
@@ -25,7 +25,7 @@ This document explicitly distinguishes **scientific formulations from the paper*
 - **M1 / M1.1 Reinterpretation (Hybrid Time-Frequency Multi-Cue Detector)**:
   - Pure spectral-peak pitch detectors can struggle on strong formants or low-SNR voices, while pure time-domain YIN locks onto $f_0/2$ or $f_0/3$ under vocal fold period doubling or period tripling.
   - VELUDO combines:
-    1. **YIN CMNDF** ($d'(\tau)$) with parabolic lag interpolation and explicit separation of **requested**, **supported** (`sampleRate / floor(fftSize * 0.62)`), and **effective** F0 ranges. Buffers are pre-allocated to `maxBufferLag + 2`, allowing zero-allocation dynamic `setFrequencyRange(minHz, maxHz)` updates at runtime (`50 Hz – 2000 Hz`). When `< 1.85` periods fit within `fftSize`, confidence is smoothly attenuated and `nearBoundaryWarning` is raised. Since M2.1, the difference function $d(\tau)$ supports pluggable backends: `reference` (direct $O(W \cdot L)$) and `optimized` (default; exact 2-real-in-1-complex $O(N \log N)$ FFT cross-correlation with energy prefix sums and zero-energy/cancellation guards — see [`YIN_FFT_DERIVATION.md`](./YIN_FFT_DERIVATION.md)).
+    1. **YIN CMNDF** ($d'(\tau)$) with parabolic lag interpolation and explicit separation of **requested**, **supported** (`sampleRate / floor(fftSize * 0.62)`), and **effective** F0 ranges. Buffers are pre-allocated to `maxBufferLag + 2`, allowing zero-allocation dynamic `setFrequencyRange(minHz, maxHz)` updates at runtime (`50 Hz – 2000 Hz`). When `< 1.85` periods fit within `fftSize`, confidence is smoothly attenuated and `nearBoundaryWarning` is raised. Since M2.1, the difference function $d(\tau)$ supports pluggable backends: `reference` (direct $O(W \cdot L)$) and `optimized` (default; exact 2-real-in-1-complex $O(N \log N)$ FFT cross-correlation with energy prefix sums and M2.2 mean-centering against DC catastrophic cancellation — see [`YIN_FFT_DERIVATION.md`](./YIN_FFT_DERIVATION.md)).
     2. **Multi-Candidate Generation (M1.1 Hardened)**: Seeds the candidate pool with the **first two smallest-lag local minima below YIN threshold (`0.30`)** (preventing high-register 96 kHz fundamentals from being crowded out by multi-period integer-lag aliases), followed by the global minimum and top deepest local minima plus their explicit $2\times$, $3\times$, and $0.5\times$ multiples.
     3. **Formant-Invariant Spectral Asymmetry Scoring**:
        - Local odd-to-even envelope ratio $\rho_2$: compares odd partials $(2k-1)f_c$ against bracketing even partials $(2k-2)f_c, 2k f_c$. Penalizes $f_0/2$ period-doubling aliases even under strong vocal formant tilt.
@@ -42,7 +42,7 @@ This document explicitly distinguishes **scientific formulations from the paper*
     1. `HARMONIC`: Primary harmonic partial within an adaptive tolerance scaled by $f_0$, FFT bin width $f_s / N$, harmonic order, and user `Harmonic Tolerance` (strictly capped below $0.28 f_0$ so $f_0/3$ partials cannot be captured).
     2. `SUB_HARMONIC`: Tonal inter-harmonic peak inside `[bandLowHz, bandHighHz]` exhibiting narrow bandwidth and prominence $\ge 5.5\text{ dB}$ above the local 25th-percentile spectral noise floor.
     3. `RESIDUAL`: Low-prominence diffuse noise peaks, broad aperiodic energy, or out-of-band/unvoiced peaks.
-  - **M2.1 Local Noise-Floor Backend**: The local 25th-percentile spectral noise floor (`SpectralPeakDetector.ts`) supports `reference` (per-bin insertion sort) and `optimized` (default; bit-exact parity-split incremental sliding sorted window with deferred peak-only `Math.atan2` and telemetry-aware lazy `Math.log10` — see [`NOISE_FLOOR_OPTIMIZATION.md`](./NOISE_FLOOR_OPTIMIZATION.md)).
+  - **M2.1 Local Noise-Floor Backend & M2.2 Peak Curvature**: The local 25th-percentile spectral noise floor (`SpectralPeakDetector.ts`) supports `reference` (per-bin insertion sort) and `optimized` (default; bit-exact parity-split incremental sliding sorted window with deferred peak-only `Math.atan2` and telemetry-aware lazy `Math.log10` — see [`NOISE_FLOOR_OPTIMIZATION.md`](./NOISE_FLOOR_OPTIMIZATION.md)). In M2.2, `SpectralPeakDetector` also records telemetry-invariant `peakCurvatureDb` and `peakMinSideDropDb` directly from the already-computed parabolic triplet `(lPrev, lCurr, lNext)` (zero extra `Math.log10` calls; bit-identical across all telemetry and backend modes) so Mode C can assess tonality cleanly even for densely packed $f_0/3$ partials or half-bin offsets.
 
 ## 4. Roughness Estimators
 
@@ -54,7 +54,7 @@ This document explicitly distinguishes **scientific formulations from the paper*
 2. **Experimental Energy-Distribution Variant (`energySubHarmonicity`)**:
    - Computes the bin-level ratio of tonal excess inter-harmonic energy (squared magnitude exceeding `1.15 * noiseFloor`) to total harmonic + inter-harmonic tonal energy below 3.5 kHz, compressed via square root to `[0, 1]`. Both metrics remain selectable for live comparison.
 
-## 5. Sweetness Algorithms (Mode A vs Mode B)
+## 5. Sweetness Algorithms (Mode A vs Mode B vs Mode C)
 
 ### Mode A — Reference (Inspired by Fabig & Janer Section 4.1)
 - Renders a pure harmonic complex spectrum $H[k]$ by convolving each classified primary harmonic peak with the pre-computed causal analysis window Fourier transform $W_{\text{causal}}(\delta)$ (`WindowSpectrumLUT`).
@@ -65,12 +65,23 @@ This document explicitly distinguishes **scientific formulations from the paper*
 - Final complex interpolation inside `[bandLowHz, bandHighHz]` (untouched outside, analogous to the paper's 13 kHz upper boundary):
   $$Y[k] = (1 - \alpha) X[k] + \alpha H_{\text{res}}[k]$$
 
-### Mode B — Adaptive Spectral Mask (Experimental Alternative)
+### Mode B — Adaptive Spectral Mask (Default Experimental Alternative)
 - Modifies magnitude selectively while strictly preserving original STFT phase:
   $$Y[k] = X[k] \cdot G[k]$$
 - Constructs smooth flat-top raised-cosine protection domes $P_{\text{harm}}[k] \in [0, 1]$ around primary harmonics (zero alteration at harmonic cores), smoothly transitioning to attenuated gain floor $G_{\text{sub}}[k]$ in inter-harmonic zones.
 - Protects diffuse stochastic bins sitting near the local noise floor via `ResidualPreserver`, and applies gentle 3-tap spectral smoothing + asymmetric per-bin temporal smoothing to prevent binary gating artifacts and musical noise.
-- **M1.1 Isolation & Selectivity Audit Note**: Mode B's temporal state (`spectralMask.mask`) is strictly isolated from Mode A diagnostics (`appliedGainView`) and resets cleanly on A→B switches. As documented in `M1_1_RESULTS.md`, Mode B's global inter-harmonic attenuation baseline is preserved in M1.1; an optional sub-harmonic-targeted selective variant is scoped as an M2 extension point to further reduce sideband attenuation on very wide vibrato (`> 100 cents`).
+- **State Isolation**: Mode B's temporal state (`spectralMask.mask`) is strictly isolated from Mode A diagnostics (`appliedGainView`) and Mode C (`selectiveMask`), resetting cleanly across mode transitions.
+
+### Mode C — Selective Sub-Harmonic Attenuation (M2.2 Experimental)
+- Preserves original STFT phase via a **unit-neutral** selective mask:
+  $$Y[k] = X[k] \cdot G_{\text{sel}}[k], \qquad G_{\text{sel}}[k] \in [G_{\min}(\text{maxAttenuationDb}),\, 1.0]$$
+- Unlike Mode B (which attenuates inter-harmonic regions broadly around harmonic domes), Mode C starts from $G_{\text{sel}}[k] = 1.0$ everywhere and carves tight flat-top raised-cosine notches (`LocalAttenuationKernel`) **only** around candidate peaks backed by explicit 5-factor roughness evidence (`RoughnessEvidence`):
+  1. **Commensurable Lattice Support (`SubHarmonicLattice`)**: Evaluates coherent $f_0/2$ (period doubling) and $f_0/3$ (period tripling) lattice alignment with conservative `ambiguityPenalty` when harmonic spacing approaches main-lobe resolution.
+  2. **Curvature-Aware Tonality**: Combines prominence above the local noise floor with parabolic `peakCurvatureDb` so closely packed $f_0/3$ peaks and exact half-bin partials remain separable from diffuse breath noise.
+  3. **Zero-Lookahead Trajectory Persistence (`PeakTrajectoryTracker`)**: Tracks up to `MAX_TRAJECTORIES = 64` inter-harmonic tracks in both $f_0$-normalized ratio and Hz space, suppressing transient/consonant spikes while resetting cleanly on pauses or abrupt pitch jumps.
+  4. **Vibrato-Protected Harmonic Separation (`VibratoProtection`)**: Estimates causal vibrato depth/rate/slew over 20 frames, widening harmonic protection bands up to a hard cap ($\le 0.255 f_0$ so $f_0/3$ stays reachable) and penalizing harmonic-locked FM/AM sidebands.
+  5. **Diffuse Skirt Guard & Bounded Smoothing (`SelectiveSpectralMask`, `MaskTemporalSmoother`)**: Enforces DC/Nyquist unity (`1.0`), harmonic shields, residual skirt preservation, and asymmetric per-bin temporal smoothing.
+- See [`MODE_C_ALGORITHM.md`](./MODE_C_ALGORITHM.md) and [`ROUGHNESS_EVIDENCE.md`](./ROUGHNESS_EVIDENCE.md) for full equations and design details.
 
 ## 6. Expression Adaptive Control (EAC)
 

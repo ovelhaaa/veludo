@@ -61,7 +61,11 @@ export const ControlRack: React.FC<ControlRackProps> = ({
             Expression
           </h2>
           <span className="font-mono text-[10px] text-[#8A8F98]">
-            {params.algorithm === 'A' ? 'Mode A · Reference' : 'Mode B · Adaptive Mask'}
+            {params.algorithm === 'A'
+              ? 'Mode A · Reference'
+              : params.algorithm === 'B'
+                ? 'Mode B · Adaptive Mask'
+                : 'Mode C · Selective'}
           </span>
         </div>
 
@@ -71,28 +75,39 @@ export const ControlRack: React.FC<ControlRackProps> = ({
             <span className="text-[10.5px] font-medium text-[#9EA2A8]">
               Processing Algorithm
             </span>
-            <div className="grid grid-cols-2 gap-1 bg-[#1A1C1F] p-0.5 border border-[#32363C] rounded-[2px]">
+            <div className="grid grid-cols-3 gap-1 bg-[#1A1C1F] p-0.5 border border-[#32363C] rounded-[2px]">
               <button
                 type="button"
                 onClick={() => onChangeParams({ algorithm: 'A' })}
-                className={`py-1.5 px-2 text-[11px] font-mono rounded-[1px] whitespace-nowrap transition-colors ${
+                className={`py-1.5 px-1.5 text-[10.5px] font-mono rounded-[1px] whitespace-nowrap transition-colors ${
                   params.algorithm === 'A'
                     ? 'bg-[#D9531E] text-[#FFFFFF] font-semibold'
                     : 'text-[#9EA2A8] hover:text-[#F2F1ED]'
                 }`}
               >
-                Mode A · Ref
+                A · Ref
               </button>
               <button
                 type="button"
                 onClick={() => onChangeParams({ algorithm: 'B' })}
-                className={`py-1.5 px-2 text-[11px] font-mono rounded-[1px] whitespace-nowrap transition-colors ${
+                className={`py-1.5 px-1.5 text-[10.5px] font-mono rounded-[1px] whitespace-nowrap transition-colors ${
                   params.algorithm === 'B'
                     ? 'bg-[#D9531E] text-[#FFFFFF] font-semibold'
                     : 'text-[#9EA2A8] hover:text-[#F2F1ED]'
                 }`}
               >
-                Mode B · Mask
+                B · Mask
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeParams({ algorithm: 'C' })}
+                className={`py-1.5 px-1.5 text-[10.5px] font-mono rounded-[1px] whitespace-nowrap transition-colors ${
+                  params.algorithm === 'C'
+                    ? 'bg-[#D9531E] text-[#FFFFFF] font-semibold'
+                    : 'text-[#9EA2A8] hover:text-[#F2F1ED]'
+                }`}
+              >
+                C · Selective
               </button>
             </div>
           </div>
@@ -142,6 +157,64 @@ export const ControlRack: React.FC<ControlRackProps> = ({
             defaultValue={DEFAULT_PARAMETERS.transientPreserve}
             onChange={(v) => onChangeParams({ transientPreserve: v })}
           />
+
+          {params.algorithm === 'C' && (
+            <div className="flex flex-col gap-3 pt-2.5 border-t border-[#32363C]">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono uppercase tracking-[0.06em] text-[#D9531E]">
+                  Mode C · Selective Intelligence
+                </span>
+                <span className="text-[9.5px] font-mono text-[#8A8F98]">Experimental</span>
+              </div>
+              <ParameterSlider
+                label="Selectivity"
+                value={params.selectivity}
+                min={0}
+                max={100}
+                unit="%"
+                defaultValue={DEFAULT_PARAMETERS.selectivity}
+                onChange={(v) => onChangeParams({ selectivity: v })}
+              />
+              <ParameterSlider
+                label="Persistence"
+                value={params.persistence}
+                min={0}
+                max={100}
+                unit="%"
+                defaultValue={DEFAULT_PARAMETERS.persistence}
+                onChange={(v) => onChangeParams({ persistence: v })}
+              />
+              <ParameterSlider
+                label="Vibrato Protect"
+                value={params.vibratoProtect}
+                min={0}
+                max={100}
+                unit="%"
+                defaultValue={DEFAULT_PARAMETERS.vibratoProtect}
+                onChange={(v) => onChangeParams({ vibratoProtect: v })}
+              />
+              <ParameterSlider
+                label="Lattice Confidence"
+                value={params.latticeConfidence}
+                min={0}
+                max={100}
+                unit="%"
+                defaultValue={DEFAULT_PARAMETERS.latticeConfidence}
+                onChange={(v) => onChangeParams({ latticeConfidence: v })}
+              />
+              <ParameterSlider
+                label="Max Attenuation"
+                value={params.maxAttenuationDb}
+                min={0}
+                max={36}
+                step={0.5}
+                decimals={1}
+                unit=" dB"
+                defaultValue={DEFAULT_PARAMETERS.maxAttenuationDb}
+                onChange={(v) => onChangeParams({ maxAttenuationDb: v })}
+              />
+            </div>
+          )}
         </div>
       </section>
 

@@ -15,6 +15,7 @@ import {
   createDiagnosticsSnapshot,
   DiagnosticsSnapshot,
   freqToMusicalNote,
+  MAX_DIAG_HARM_PROT,
   MAX_DIAG_PEAKS,
   TelemetryMode,
 } from '../dsp/engine/Diagnostics';
@@ -607,7 +608,7 @@ export class AudioEngine {
     d.latencyMs = sr > 0 ? (sc[SCALAR_INDEX.latencySamples] / sr) * 1000.0 : 0;
     d.frameProcessTimeMs = sc[SCALAR_INDEX.frameProcessTimeMs];
     d.cpuLoadRatio = sc[SCALAR_INDEX.cpuLoadRatio];
-    const estOver = d.cpuLoadRatio > 0.85;
+    const estOver = Number.isFinite(d.cpuLoadRatio) && d.cpuLoadRatio > 0.85;
     d.estimatedOverload = estOver;
     d.overload = estOver;
     d.inputRmsDb = sc[SCALAR_INDEX.inputRmsDb];
@@ -615,6 +616,22 @@ export class AudioEngine {
     d.levelMatchGainDb = sc[SCALAR_INDEX.levelMatchGainDb];
     d.numBins = numBins;
 
+    d.modeCRoughnessConf = sc[SCALAR_INDEX.modeCRoughnessConf];
+    d.modeCF02Conf = sc[SCALAR_INDEX.modeCF02Conf];
+    d.modeCF03Conf = sc[SCALAR_INDEX.modeCF03Conf];
+    d.modeCDominantHypothesis = sc[SCALAR_INDEX.modeCDominantHypothesis];
+    d.modeCCandidateCount = sc[SCALAR_INDEX.modeCCandidateCount];
+    d.modeCApprovedCount = sc[SCALAR_INDEX.modeCApprovedCount];
+    d.modeCRejectedCount = sc[SCALAR_INDEX.modeCRejectedCount];
+    d.modeCTrajectoryCount = sc[SCALAR_INDEX.modeCTrajectoryCount];
+    d.modeCVibratoProtectLevel = sc[SCALAR_INDEX.modeCVibratoProtectLevel];
+    d.modeCVibratoDepthCents = sc[SCALAR_INDEX.modeCVibratoDepthCents];
+    d.modeCRemovedEnergyRatio = sc[SCALAR_INDEX.modeCRemovedEnergyRatio];
+    d.modeCAffectedBinsPct = sc[SCALAR_INDEX.modeCAffectedBinsPct];
+    d.modeCMeanAttenDb = sc[SCALAR_INDEX.modeCMeanAttenDb];
+    d.modeCMaxAttenDb = sc[SCALAR_INDEX.modeCMaxAttenDb];
+
+    d.timingSource = msg.timingSource ?? (msg.timingAvailable ? 'high-res' : 'unavailable');
     d.timingAvailable = Boolean(msg.timingAvailable);
     d.quantumBudgetMs = msg.quantumBudgetMs;
     d.quantumDspMs = msg.timingAvailable ? msg.quantumDspMs : Number.NaN;
@@ -636,6 +653,12 @@ export class AudioEngine {
       const offHDb = SPECTRAL_OFFSETS.harmonicPeakDb;
       const offSFreq = SPECTRAL_OFFSETS.subHarmonicPeakFreqs;
       const offSDb = SPECTRAL_OFFSETS.subHarmonicPeakDb;
+      const offCFreq = SPECTRAL_OFFSETS.candidatePeakFreqs;
+      const offCDb = SPECTRAL_OFFSETS.candidatePeakDb;
+      const offCConf = SPECTRAL_OFFSETS.candidatePeakConf;
+      const offCAppr = SPECTRAL_OFFSETS.candidatePeakApproved;
+      const offHPLo = SPECTRAL_OFFSETS.harmonicProtLowHz;
+      const offHPHi = SPECTRAL_OFFSETS.harmonicProtHighHz;
 
       for (let k = 0; k < copyBins; k++) {
         d.originalMagDb[k] = sp[k];
@@ -646,8 +669,12 @@ export class AudioEngine {
 
       const hCnt = Math.min(msg.harmonicPeakCount, MAX_DIAG_PEAKS);
       const sCnt = Math.min(msg.subHarmonicPeakCount, MAX_DIAG_PEAKS);
+      const cCnt = Math.min(msg.candidatePeakCount ?? 0, MAX_DIAG_PEAKS);
+      const hpCnt = Math.min(msg.harmonicProtCount ?? 0, MAX_DIAG_HARM_PROT);
       d.harmonicPeakCount = hCnt;
       d.subHarmonicPeakCount = sCnt;
+      d.candidatePeakCount = cCnt;
+      d.harmonicProtCount = hpCnt;
       for (let i = 0; i < hCnt; i++) {
         d.harmonicPeakFreqs[i] = sp[offHFreq + i];
         d.harmonicPeakDb[i] = sp[offHDb + i];
@@ -655,6 +682,16 @@ export class AudioEngine {
       for (let i = 0; i < sCnt; i++) {
         d.subHarmonicPeakFreqs[i] = sp[offSFreq + i];
         d.subHarmonicPeakDb[i] = sp[offSDb + i];
+      }
+      for (let i = 0; i < cCnt; i++) {
+        d.candidatePeakFreqs[i] = sp[offCFreq + i];
+        d.candidatePeakDb[i] = sp[offCDb + i];
+        d.candidatePeakConf[i] = sp[offCConf + i];
+        d.candidatePeakApproved[i] = sp[offCAppr + i];
+      }
+      for (let i = 0; i < hpCnt; i++) {
+        d.harmonicProtLowHz[i] = sp[offHPLo + i];
+        d.harmonicProtHighHz[i] = sp[offHPHi + i];
       }
 
       // Push spectrogram slice

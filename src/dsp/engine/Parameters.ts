@@ -9,7 +9,7 @@ import { NoiseFloorBackendMode } from '../analysis/spectral/NoiseFloorBackend';
 import { SupportedFFTSize } from '../core/STFT';
 import { WindowType } from '../core/WindowFunctions';
 
-export type SweetnessAlgorithm = 'A' | 'B';
+export type SweetnessAlgorithm = 'A' | 'B' | 'C';
 
 export interface VeludoParameters {
   // Expression
@@ -18,6 +18,13 @@ export interface VeludoParameters {
   residualPreserve: number; // 0 .. 100 (%)
   transientPreserve: number; // 0 .. 100 (%)
   sensitivity: number; // 0 .. 100 (%)
+
+  // Mode C — Selective Sub-Harmonic Attenuation (M2.2)
+  selectivity: number; // 0 .. 100 (%)
+  persistence: number; // 0 .. 100 (%)
+  vibratoProtect: number; // 0 .. 100 (%)
+  latticeConfidence: number; // 0 .. 100 (%)
+  maxAttenuationDb: number; // 0 .. 36 (dB)
 
   // Advanced
   harmonicTolerance: number; // 0 .. 100 (%)
@@ -34,7 +41,7 @@ export interface VeludoParameters {
   noiseFloorBackend: NoiseFloorBackendMode; // 'reference' | 'optimized'
 
   // Monitoring & Comparison
-  algorithm: SweetnessAlgorithm; // 'A' | 'B'
+  algorithm: SweetnessAlgorithm; // 'A' | 'B' | 'C'
   mix: number; // 0 .. 100 (%)
   outputGainDb: number; // -18 .. +6 (dB)
   bypass: boolean;
@@ -48,6 +55,12 @@ export const DEFAULT_PARAMETERS: VeludoParameters = {
   residualPreserve: 70,
   transientPreserve: 90,
   sensitivity: 50,
+
+  selectivity: 70,
+  persistence: 50,
+  vibratoProtect: 80,
+  latticeConfidence: 60,
+  maxAttenuationDb: 24,
 
   harmonicTolerance: 50,
   attackMs: 30,
@@ -88,6 +101,8 @@ export function sanitizeParameters(
   const maxPitchHz = clamp(merged.maxPitchHz, Math.max(400, minPitchHz * 2), 2000);
   const fftSize: SupportedFFTSize =
     merged.fftSize === 1024 || merged.fftSize === 4096 ? merged.fftSize : 2048;
+  const algorithm: SweetnessAlgorithm =
+    merged.algorithm === 'A' ? 'A' : merged.algorithm === 'C' ? 'C' : 'B';
 
   return {
     amount: clamp(merged.amount, 0, 100),
@@ -95,6 +110,12 @@ export function sanitizeParameters(
     residualPreserve: clamp(merged.residualPreserve, 0, 100),
     transientPreserve: clamp(merged.transientPreserve, 0, 100),
     sensitivity: clamp(merged.sensitivity, 0, 100),
+
+    selectivity: clamp(merged.selectivity, 0, 100),
+    persistence: clamp(merged.persistence, 0, 100),
+    vibratoProtect: clamp(merged.vibratoProtect, 0, 100),
+    latticeConfidence: clamp(merged.latticeConfidence, 0, 100),
+    maxAttenuationDb: clamp(merged.maxAttenuationDb, 0, 36),
 
     harmonicTolerance: clamp(merged.harmonicTolerance, 0, 100),
     attackMs: clamp(merged.attackMs, 5, 200),
@@ -109,7 +130,7 @@ export function sanitizeParameters(
     pitchBackend: merged.pitchBackend === 'optimized' ? 'optimized' : 'reference',
     noiseFloorBackend: merged.noiseFloorBackend === 'optimized' ? 'optimized' : 'reference',
 
-    algorithm: merged.algorithm === 'A' ? 'A' : 'B',
+    algorithm,
     mix: clamp(merged.mix, 0, 100),
     outputGainDb: clamp(merged.outputGainDb, -18, 6),
     bypass: Boolean(merged.bypass),

@@ -45,13 +45,14 @@ export interface PitchTrackingReport {
 }
 
 export interface CleanTransparencyReport {
-  algorithm: 'A' | 'B';
+  algorithm: 'A' | 'B' | 'C';
   rmsErrorDb: number;
   meanEffectiveAlpha: number;
   maxEffectiveAlpha: number;
   meanRoughness: number;
   maxRoughness: number;
   residualEnergyDeltaDb: number;
+  meanAffectedBinsPct: number;
 }
 
 /**
@@ -362,6 +363,7 @@ export function evaluateCleanTransparency(
   let alphaMax = 0;
   let roughSum = 0;
   let roughMax = 0;
+  let affectedBinsSum = 0;
   let frameCount = 0;
 
   const startCollect = Math.floor(samples.length * 0.2);
@@ -381,6 +383,18 @@ export function evaluateCleanTransparency(
       if (a > alphaMax) alphaMax = a;
       roughSum += r;
       if (r > roughMax) roughMax = r;
+      // Count affected in-band bins for any algorithm
+      const mask = engine.diagnostics.spectralMask;
+      const binW = sampleRate / engine.fftSize;
+      const kLo = Math.max(1, Math.floor((params.bandLowHz ?? 80) / binW));
+      const kHi = Math.min(mask.length - 2, Math.ceil((params.bandHighHz ?? 8000) / binW));
+      let aff = 0;
+      let tot = 0;
+      for (let k = kLo; k <= kHi; k++) {
+        tot++;
+        if (mask[k] < 0.98) aff++;
+      }
+      affectedBinsSum += tot > 0 ? (aff / tot) * 100.0 : 0;
       frameCount++;
     }
   }
@@ -393,14 +407,205 @@ export function evaluateCleanTransparency(
   const outRmsDb = computeRmsDb(aligned, margin, samples.length - margin);
 
   return {
-    algorithm: (params.algorithm ?? 'B') as 'A' | 'B',
+    algorithm: (params.algorithm ?? 'B') as 'A' | 'B' | 'C',
     rmsErrorDb,
     meanEffectiveAlpha: frameCount > 0 ? alphaSum / frameCount : 0,
     maxEffectiveAlpha: alphaMax,
     meanRoughness: frameCount > 0 ? roughSum / frameCount : 0,
     maxRoughness: roughMax,
     residualEnergyDeltaDb: outRmsDb - inRmsDb,
+    meanAffectedBinsPct: frameCount > 0 ? affectedBinsSum / frameCount : 0,
   };
+}
+
+export interface StemEvaluationReport {
+  algorithm: 'A' | 'B' | 'C';
+  amount: number;
+  /** Projection-based sub-harmonic reduction in dB (positive = attenuated) */
+  subHarmonicReductionDb: number;
+  /** Error relative to ideal clean target (harmonic + residual + transient) in dB (lower = closer to clean target) */
+  errorToCleanTargetDb: number;
+  /** Signal-to-distortion ratio vs clean target (dB, higher = better) */
+  sdrVsCleanTargetDb: number;
+  /** Harmonic stem preservation delta in dB (0 = untouched) */
+  harmonicPreservationDb: number;
+  /** Residual/breath stem preservation delta in dB (0 = untouched; negative = attenuated) */
+  residualPreservationDb: number;
+  /** Mean percentage of in-band bins with G[k] < 0.98 */
+  meanAffectedBinsPct: number;
+  /** Output RMS minus Input RMS (dB) */
+  overallRmsDeltaDb: number;
+}
+
+/**
+ * Projects processed output onto orthogonal ground-truth stems (harmonic, sub-harmonic,
+ * residual breath) to quantify simultaneous roughness removal and desired-component
+ * preservation (M2.2 Section 19).
+ */
+export function evaluateCompositeStems(
+  mix: Float32Array,
+  harmonicStem: Float32Array,
+  subHarmonicStem: Float32Array,
+  residualStem: Float32Array,
+  transientStem: Float32Array,
+  sampleRate: number,
+  params: Partial<VeludoParameters>
+): StemEvaluationReport {
+  const engine = new VeludoEngine(sampleRate, params);
+  engine.setParameters(params, true);
+
+  const latency = engine.latencySamples;
+  const hopSize = engine.hopSize;
+  const totalLen = mix.length + latency;
+  const padded = new Float32Array(totalLen);
+  padded.set(mix, 0);
+  const rawOut = new Float32Array(totalLen);
+
+  let affectedBinsSum = 0;
+  let frameCount = 0;
+  const startCollect = Math.floor(mix.length * 0.25);
+  const endCollect = Math.floor(mix.length * 0.85);
+  const binW = sampleRate / engine.fftSize;
+  const kLo = Math.max(1, Math.floor((params.bandLowHz ?? 80) / binW));
+
+  for (let off = 0; off < totalLen; off += hopSize) {
+    const count = Math.min(hopSize, totalLen - off);
+    engine.processBlock(
+      padded.subarray(off, off + count),
+      rawOut.subarray(off, off + count),
+      count
+    );
+    if (off >= startCollect && off <= endCollect) {
+      const mask = engine.diagnostics.spectralMask;
+      const kHi = Math.min(mask.length - 2, Math.ceil((params.bandHighHz ?? 8000) / binW));
+      let aff = 0;
+      let tot = 0;
+      for (let k = kLo; k <= kHi; k++) {
+        tot++;
+        if (mask[k] < 0.98) aff++;
+      }
+      affectedBinsSum += tot > 0 ? (aff / tot) * 100.0 : 0;
+      frameCount++;
+    }
+  }
+
+  const aligned = rawOut.subarray(latency, latency + mix.length);
+  const start = Math.min(mix.length - 1, Math.max(engine.fftSize * 2, Math.floor(mix.length * 0.22)));
+  const end = Math.max(start + 1, Math.min(mix.length - engine.fftSize, Math.floor(mix.length * 0.88)));
+
+  let dotH = 0, normH = 0;
+  let dotS = 0, normS = 0;
+  let dotR = 0, normR = 0;
+  let cleanEnergy = 0;
+  let cleanErrEnergy = 0;
+  let inEnergy = 0;
+  let outEnergy = 0;
+
+  for (let i = start; i < end; i++) {
+    const y = aligned[i];
+    const x = mix[i];
+    const h = harmonicStem[i];
+    const s = subHarmonicStem[i];
+    const r = residualStem[i];
+    const tr = transientStem[i];
+    const cleanTarget = h + r + tr;
+
+    dotH += y * h;
+    normH += h * h;
+    dotS += y * s;
+    normS += s * s;
+    dotR += y * r;
+    normR += r * r;
+
+    cleanEnergy += cleanTarget * cleanTarget;
+    const err = y - cleanTarget;
+    cleanErrEnergy += err * err;
+    inEnergy += x * x;
+    outEnergy += y * y;
+  }
+
+  const gainH = normH > 1e-12 ? Math.abs(dotH / normH) : 1.0;
+  const gainS = normS > 1e-12 ? Math.abs(dotS / normS) : 1.0;
+  const gainR = normR > 1e-12 ? Math.abs(dotR / normR) : 1.0;
+
+  const subHarmonicReductionDb =
+    normS > 1e-12 ? -20.0 * Math.log10(Math.max(1e-4, gainS)) : 0.0;
+  const harmonicPreservationDb =
+    normH > 1e-12 ? 20.0 * Math.log10(Math.max(1e-4, gainH)) : 0.0;
+  const residualPreservationDb =
+    normR > 1e-12 ? 20.0 * Math.log10(Math.max(1e-4, gainR)) : 0.0;
+
+  const nEval = Math.max(1, end - start);
+  const errorToCleanTargetDb =
+    cleanErrEnergy > 1e-18 ? 10.0 * Math.log10(cleanErrEnergy / nEval) : -180.0;
+  const sdrVsCleanTargetDb =
+    cleanEnergy > 1e-18 && cleanErrEnergy > 1e-18
+      ? 10.0 * Math.log10(cleanEnergy / cleanErrEnergy)
+      : 60.0;
+  const overallRmsDeltaDb =
+    inEnergy > 1e-18 && outEnergy > 1e-18 ? 10.0 * Math.log10(outEnergy / inEnergy) : 0.0;
+
+  return {
+    algorithm: (params.algorithm ?? 'B') as 'A' | 'B' | 'C',
+    amount: params.amount ?? 50,
+    subHarmonicReductionDb,
+    errorToCleanTargetDb,
+    sdrVsCleanTargetDb,
+    harmonicPreservationDb,
+    residualPreservationDb,
+    meanAffectedBinsPct: frameCount > 0 ? affectedBinsSum / frameCount : 0,
+    overallRmsDeltaDb,
+  };
+}
+
+/**
+ * Binary-searches `amount` in `[0, 100]` for a given algorithm so its measured
+ * sub-harmonic reduction matches `targetAttenDb` (M2.2 Section 19 matched-attenuation protocol).
+ */
+export function matchAttenuationAmount(
+  mix: Float32Array,
+  harmonicStem: Float32Array,
+  subHarmonicStem: Float32Array,
+  residualStem: Float32Array,
+  transientStem: Float32Array,
+  sampleRate: number,
+  baseParams: Partial<VeludoParameters>,
+  targetAttenDb: number,
+  iterations: number = 7
+): StemEvaluationReport {
+  let lo = 0.0;
+  let hi = 100.0;
+  let best: StemEvaluationReport = evaluateCompositeStems(
+    mix,
+    harmonicStem,
+    subHarmonicStem,
+    residualStem,
+    transientStem,
+    sampleRate,
+    { ...baseParams, amount: 50 }
+  );
+
+  for (let it = 0; it < iterations; it++) {
+    const mid = 0.5 * (lo + hi);
+    const res = evaluateCompositeStems(
+      mix,
+      harmonicStem,
+      subHarmonicStem,
+      residualStem,
+      transientStem,
+      sampleRate,
+      { ...baseParams, amount: mid }
+    );
+    if (Math.abs(res.subHarmonicReductionDb - targetAttenDb) < Math.abs(best.subHarmonicReductionDb - targetAttenDb)) {
+      best = res;
+    }
+    if (res.subHarmonicReductionDb < targetAttenDb) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return best;
 }
 
 /**

@@ -10,13 +10,14 @@
  */
 
 import schema from './telemetrySchema.json';
-import { TelemetryMode } from './Diagnostics';
+import { TelemetryMode, TimingSource } from './Diagnostics';
 import { VeludoParameters } from './Parameters';
 
 export const TELEMETRY_PROTOCOL_VERSION = schema.version;
 export const TELEMETRY_POOL_SLOTS = schema.poolSlots;
 export const TELEMETRY_MAX_BINS = schema.maxBins;
 export const TELEMETRY_MAX_PEAKS = schema.maxDiagPeaks;
+export const TELEMETRY_MAX_HARM_PROT = schema.maxDiagHarmProt;
 export const SCALAR_PACKET_LEN = schema.scalarPacketLen;
 export const TELEMETRY_PACKED_FLOATS = schema.packedSpectralFloats;
 
@@ -49,6 +50,9 @@ export interface WorkletDiagnosticsMessage {
   spectralBuffer: ArrayBuffer | null;
   harmonicPeakCount: number;
   subHarmonicPeakCount: number;
+  candidatePeakCount: number;
+  harmonicProtCount: number;
+  timingSource: TimingSource;
   timingAvailable: boolean;
   quantumBudgetMs: number;
   quantumDspMs: number;
@@ -67,6 +71,7 @@ export interface WorkletSyncAckMessage {
   id: number;
   params: VeludoParameters;
   telemetryMode: TelemetryMode;
+  timingSource: TimingSource;
   timingAvailable: boolean;
   quantumCount: number;
   buffersSentCount: number;

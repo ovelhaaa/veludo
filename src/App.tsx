@@ -18,6 +18,7 @@ import {
   SIGNAL_PRESET_CATALOG,
   SignalLabConfig,
 } from './dsp/signals/SignalLabGenerator';
+import { BlindListeningLab } from './ui/components/BlindListeningLab';
 import { ControlRack } from './ui/components/ControlRack';
 import { DiagnosticsBar } from './ui/components/DiagnosticsBar';
 import { SignalLabPanel } from './ui/components/SignalLabPanel';
@@ -27,7 +28,7 @@ import { PitchTimeline } from './ui/visualizations/PitchTimeline';
 import { SpectrogramView } from './ui/visualizations/SpectrogramView';
 import { SpectrumAnalyzer } from './ui/visualizations/SpectrumAnalyzer';
 
-type WorkspaceView = 'workbench' | 'signal_lab';
+type WorkspaceView = 'workbench' | 'signal_lab' | 'blind_lab';
 
 export default function App() {
   const engineRef = useRef<AudioEngine | null>(null);
@@ -176,6 +177,17 @@ export default function App() {
           >
             Signal Lab
           </button>
+          <button
+            type="button"
+            onClick={() => setView('blind_lab')}
+            className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              view === 'blind_lab'
+                ? 'border-[#D9531E] text-[#1A1C1E] font-semibold'
+                : 'border-transparent text-[#5B6068] hover:text-[#1A1C1E]'
+            }`}
+          >
+            Blind Listening
+          </button>
         </nav>
 
         {/* Zone 3: Primary Action — Offline WAV Export */}
@@ -236,13 +248,14 @@ export default function App() {
             {/* Right Scientific Visualization Stage */}
             <div className="flex-1 min-w-0 w-full flex flex-col gap-3">
               {/* Real-Time DSP Diagnostics Readout Strip */}
-              <DiagnosticsBar audioEngine={audioEngine} />
+              <DiagnosticsBar audioEngine={audioEngine} algorithm={params.algorithm} />
 
               {/* Dominant Visual Anchor: Spectrum Analyzer */}
               <SpectrumAnalyzer
                 audioEngine={audioEngine}
                 bandLowHz={params.bandLowHz}
                 bandHighHz={params.bandHighHz}
+                algorithm={params.algorithm}
               />
 
               {/* Scrolling Time-Frequency Spectrogram */}
@@ -255,12 +268,19 @@ export default function App() {
               </div>
             </div>
           </div>
-        ) : (
+        ) : view === 'signal_lab' ? (
           <SignalLabPanel
             config={signalConfig}
             currentParams={params}
             onChangeConfig={setSignalConfig}
             onLoadAndPlay={handleLoadSignalAndPlay}
+          />
+        ) : (
+          <BlindListeningLab
+            audioEngine={audioEngine}
+            currentParams={params}
+            sourceLabel={transport.sourceLabel}
+            onFileLoaded={handleFileLoaded}
           />
         )}
       </main>
@@ -268,10 +288,10 @@ export default function App() {
       {/* Quiet Laboratory Footer */}
       <footer className="px-4 lg:px-6 py-2.5 border-t border-[#D2CFC6] bg-[#EAE8E2] text-[10.5px] text-[#5B6068] flex flex-wrap items-center justify-between gap-2">
         <span>
-          VELUDO M1.1 — Spectral Vocal Expression Lab · Local Web Audio DSP (Zero External APIs)
+          VELUDO M2.2 — Spectral Vocal Expression Lab · Local Web Audio DSP (Zero External APIs)
         </span>
         <span className="font-mono">
-          Ref: Fabig &amp; Janer (DAFx-04) · Experimental musical DSP metric (non-medical)
+          Ref: Fabig &amp; Janer (DAFx-04) · Loscos &amp; Bonada (DAFx-04) · Experimental musical DSP
         </span>
       </footer>
     </div>

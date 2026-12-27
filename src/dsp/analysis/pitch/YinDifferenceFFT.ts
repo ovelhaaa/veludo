@@ -78,32 +78,73 @@ export class YinDifferenceFFT implements IYinDifferenceBackend {
     // Guard: ensure W + activeMaxLag fits inside both timeFrame and linear correlation length M
     const safeMaxLag = Math.min(activeMaxLag, N - W, M - W);
 
-    // 1. Exact cumulative squared-energy prefix sums E[0 .. N]
-    const E = this.prefixEnergy;
-    let cumE = 0.0;
-    E[0] = 0.0;
+    // 1. Check whether frame is DC-dominated (N * mean^2 > 0.5 * rawEnergy).
+    //    Since (x[j] - c) - (x[j+tau] - c) === x[j] - x[j+tau] identically for any constant c,
+    //    centering DC-dominated / near-constant frames eliminates Float64 catastrophic cancellation,
+    //    while leaving AC audio & zero-padded onset frames unshifted preserves the exact zero-prefix guard.
+    let meanSum = 0.0;
+    let rawEnergy = 0.0;
     for (let i = 0; i < N; i++) {
       const s = timeFrame[i];
-      cumE += s * s;
-      E[i + 1] = cumE;
+      meanSum += s;
+      rawEnergy += s * s;
     }
+    const mean = meanSum / N;
+    const dcEnergy = N * mean * mean;
+    const dcOffset = rawEnergy > 0.0 && dcEnergy > 0.5 * rawEnergy ? mean : 0.0;
 
-    // 2. Pack real signals a (length W, zero-padded to M) and b (length N, zero-padded to M)
+    // 2. Exact cumulative squared-energy prefix sums E[0 .. N] and pack a (length W) & b (length N)
     //    into single complex buffer z[n] = a[n] + i * b[n]
+    const E = this.prefixEnergy;
     const zRe = this.bufRe;
     const zIm = this.bufIm;
-    for (let i = 0; i < W; i++) {
-      const s = timeFrame[i];
-      zRe[i] = s;
-      zIm[i] = s;
-    }
-    for (let i = W; i < N; i++) {
-      zRe[i] = 0.0;
-      zIm[i] = timeFrame[i];
+    let cumE = 0.0;
+    E[0] = 0.0;
+    if (dcOffset === 0.0) {
+      for (let i = 0; i < W; i++) {
+        const s = timeFrame[i];
+        cumE += s * s;
+        E[i + 1] = cumE;
+        zRe[i] = s;
+        zIm[i] = s;
+      }
+      for (let i = W; i < N; i++) {
+        const s = timeFrame[i];
+        cumE += s * s;
+        E[i + 1] = cumE;
+        zRe[i] = 0.0;
+        zIm[i] = s;
+      }
+    } else {
+      for (let i = 0; i < W; i++) {
+        const s = timeFrame[i] - dcOffset;
+        cumE += s * s;
+        E[i + 1] = cumE;
+        zRe[i] = s;
+        zIm[i] = s;
+      }
+      for (let i = W; i < N; i++) {
+        const s = timeFrame[i] - dcOffset;
+        cumE += s * s;
+        E[i + 1] = cumE;
+        zRe[i] = 0.0;
+        zIm[i] = s;
+      }
     }
     for (let i = N; i < M; i++) {
       zRe[i] = 0.0;
       zIm[i] = 0.0;
+    }
+
+    // Fast exact early exit for pure silence or pure constant DC (zero AC energy)
+    if (cumE <= 1e-28) {
+      diffOut[0] = 0.0;
+      cmndfOut[0] = 1.0;
+      for (let tau = 1; tau <= activeMaxLag; tau++) {
+        diffOut[tau] = 0.0;
+        cmndfOut[tau] = 1.0;
+      }
+      return;
     }
 
     // 3. Single forward complex FFT -> Z[k] = A[k] + i * B[k]
@@ -144,7 +185,7 @@ export class YinDifferenceFFT implements IYinDifferenceBackend {
       pIm[mk] = -pi;
     }
 
-    // 5. Single inverse complex FFT -> pRe[tau] = sum_{j=0}^{W-1} x[j] * x[j + tau]
+    // 5. Single inverse complex FFT -> pRe[tau] = sum_{j=0}^{W-1} y[j] * y[j + tau]
     this.fft.inverseComplex(pRe, pIm);
 
     // 6. Reconstruct exact d(tau) and CMNDF(tau)
@@ -162,8 +203,8 @@ export class YinDifferenceFFT implements IYinDifferenceBackend {
         d = pairEnergy;
       } else {
         d = pairEnergy - 2.0 * pRe[tau];
-        // Clamp strictly numerical cancellation floor (e.g. exact integer period or constant DC)
-        if (d <= 1e-13 * pairEnergy) {
+        // Clamp only strictly negative floating-point roundoff (never erase small real positive diffs)
+        if (d < 0.0) {
           d = 0.0;
         }
       }
