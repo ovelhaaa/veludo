@@ -224,7 +224,10 @@ export default function App() {
               audioEngine={audioEngine}
               params={params}
               activeSlot={activeSlot}
+              isTransportActive={transport.isTransportActive}
+              telemetryMode={transport.telemetryMode}
               onChangeParams={handleChangeParams}
+              onChangeTelemetryMode={(mode) => audioEngine.setTelemetryMode(mode)}
               onSelectSlot={handleSelectSlot}
               onCopySlot={handleCopySlot}
               onReset={handleReset}
@@ -265,7 +268,7 @@ export default function App() {
       {/* Quiet Laboratory Footer */}
       <footer className="px-4 lg:px-6 py-2.5 border-t border-[#D2CFC6] bg-[#EAE8E2] text-[10.5px] text-[#5B6068] flex flex-wrap items-center justify-between gap-2">
         <span>
-          VELUDO M1 — Spectral Vocal Expression Lab · Local Web Audio DSP (Zero External APIs)
+          VELUDO M1.1 — Spectral Vocal Expression Lab · Local Web Audio DSP (Zero External APIs)
         </span>
         <span className="font-mono">
           Ref: Fabig &amp; Janer (DAFx-04) · Experimental musical DSP metric (non-medical)

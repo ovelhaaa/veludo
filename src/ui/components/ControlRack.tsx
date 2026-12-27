@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 import { AudioEngine } from '../../audio/AudioEngine';
 import { SupportedFFTSize } from '../../dsp/core/STFT';
+import { TelemetryMode } from '../../dsp/engine/Diagnostics';
 import { DEFAULT_PARAMETERS, VeludoParameters } from '../../dsp/engine/Parameters';
 import { ParameterSlider } from './ParameterSlider';
 
@@ -9,7 +10,10 @@ interface ControlRackProps {
   audioEngine: AudioEngine;
   params: VeludoParameters;
   activeSlot: 'A' | 'B';
+  isTransportActive: boolean;
+  telemetryMode: TelemetryMode;
   onChangeParams: (partial: Partial<VeludoParameters>) => void;
+  onChangeTelemetryMode: (mode: TelemetryMode) => void;
   onSelectSlot: (slot: 'A' | 'B') => void;
   onCopySlot: () => void;
   onReset: () => void;
@@ -19,7 +23,10 @@ export const ControlRack: React.FC<ControlRackProps> = ({
   audioEngine,
   params,
   activeSlot,
+  isTransportActive,
+  telemetryMode,
   onChangeParams,
+  onChangeTelemetryMode,
   onSelectSlot,
   onCopySlot,
   onReset,
@@ -311,18 +318,33 @@ export const ControlRack: React.FC<ControlRackProps> = ({
           <div className="p-3.5 flex flex-col gap-3">
             {/* FFT Size */}
             <div className="flex flex-col gap-1">
-              <span className="text-[10.5px] font-medium text-[#9EA2A8]">FFT Size (Hop N/4)</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-medium text-[#9EA2A8]">
+                  FFT Size (Hop N/4)
+                </span>
+                {isTransportActive && (
+                  <span className="text-[9.5px] font-mono text-[#EAB308]">
+                    Stop to change
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-3 gap-1 bg-[#1A1C1F] p-0.5 border border-[#32363C] rounded-[2px]">
                 {([1024, 2048, 4096] as SupportedFFTSize[]).map((sz) => (
                   <button
                     key={sz}
                     type="button"
+                    disabled={isTransportActive}
+                    title={
+                      isTransportActive
+                        ? 'Stop playback or microphone input before changing FFT size'
+                        : `Set STFT size to ${sz} samples`
+                    }
                     onClick={() => onChangeParams({ fftSize: sz })}
                     className={`py-1 text-[11px] font-mono tabular-nums rounded-[1px] transition-colors ${
                       params.fftSize === sz
                         ? 'bg-[#D9531E] text-[#FFFFFF] font-semibold'
                         : 'text-[#9EA2A8] hover:text-[#F2F1ED]'
-                    }`}
+                    } ${isTransportActive ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
                     {sz}
                   </button>
@@ -337,23 +359,35 @@ export const ControlRack: React.FC<ControlRackProps> = ({
                 <div className="grid grid-cols-2 gap-0.5 bg-[#1A1C1F] p-0.5 border border-[#32363C] rounded-[2px]">
                   <button
                     type="button"
+                    disabled={isTransportActive}
+                    title={
+                      isTransportActive
+                        ? 'Stop transport before changing analysis window'
+                        : 'Use Kaiser-Bessel window'
+                    }
                     onClick={() => onChangeParams({ windowType: 'kaiser' })}
                     className={`py-1 text-[10px] font-mono rounded-[1px] ${
                       params.windowType === 'kaiser'
                         ? 'bg-[#34383F] text-[#F2F1ED] font-semibold'
                         : 'text-[#8A8F98]'
-                    }`}
+                    } ${isTransportActive ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
                     Kaiser
                   </button>
                   <button
                     type="button"
+                    disabled={isTransportActive}
+                    title={
+                      isTransportActive
+                        ? 'Stop transport before changing analysis window'
+                        : 'Use Hann window'
+                    }
                     onClick={() => onChangeParams({ windowType: 'hann' })}
                     className={`py-1 text-[10px] font-mono rounded-[1px] ${
                       params.windowType === 'hann'
                         ? 'bg-[#34383F] text-[#F2F1ED] font-semibold'
                         : 'text-[#8A8F98]'
-                    }`}
+                    } ${isTransportActive ? 'opacity-50 cursor-not-allowed' : ''}`}
                   >
                     Hann
                   </button>
@@ -386,6 +420,35 @@ export const ControlRack: React.FC<ControlRackProps> = ({
                     Energy
                   </button>
                 </div>
+              </div>
+            </div>
+
+            {/* Worklet Telemetry Mode */}
+            <div className="flex flex-col gap-1">
+              <span className="text-[10.5px] font-medium text-[#9EA2A8]">
+                Worklet Telemetry
+              </span>
+              <div className="grid grid-cols-3 gap-0.5 bg-[#1A1C1F] p-0.5 border border-[#32363C] rounded-[2px]">
+                {(
+                  [
+                    { id: 'full', label: 'Full' },
+                    { id: 'scalar', label: 'Scalar' },
+                    { id: 'off', label: 'Off' },
+                  ] as Array<{ id: TelemetryMode; label: string }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onChangeTelemetryMode(item.id)}
+                    className={`py-1 text-[10px] font-mono rounded-[1px] transition-colors ${
+                      telemetryMode === item.id
+                        ? 'bg-[#34383F] text-[#F2F1ED] font-semibold'
+                        : 'text-[#8A8F98] hover:text-[#F2F1ED]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
             </div>
 

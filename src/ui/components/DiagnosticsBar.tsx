@@ -18,6 +18,9 @@ interface ReadoutState {
   voicingConfidence: number;
   isVoiced: boolean;
   octaveAmbiguity: boolean;
+  pitchEffectiveMinHz: number;
+  pitchRangeClamped: boolean;
+  pitchNearBoundary: boolean;
   subHarmonicity: number;
   shf: number;
   energySubHarmonicity: number;
@@ -27,7 +30,10 @@ interface ReadoutState {
   latencyMs: number;
   frameProcessTimeMs: number;
   cpuLoadRatio: number;
-  overload: boolean;
+  estimatedOverload: boolean;
+  quantumMaxMs: number;
+  quantumBudgetMs: number;
+  quantumDeadlineExceededCount: number;
   harmonicEnergy: number;
   residualEnergy: number;
 }
@@ -43,6 +49,9 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
       voicingConfidence: init.voicingConfidence,
       isVoiced: init.isVoiced,
       octaveAmbiguity: init.octaveAmbiguity,
+      pitchEffectiveMinHz: init.pitchEffectiveMinHz,
+      pitchRangeClamped: init.pitchRangeClamped,
+      pitchNearBoundary: init.pitchNearBoundary,
       subHarmonicity: init.subHarmonicity,
       shf: init.shf,
       energySubHarmonicity: init.energySubHarmonicity,
@@ -52,7 +61,10 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
       latencyMs: init.latencyMs,
       frameProcessTimeMs: init.frameProcessTimeMs,
       cpuLoadRatio: init.cpuLoadRatio,
-      overload: init.overload,
+      estimatedOverload: init.estimatedOverload,
+      quantumMaxMs: init.quantumMaxMs,
+      quantumBudgetMs: init.quantumBudgetMs,
+      quantumDeadlineExceededCount: init.quantumDeadlineExceededCount,
       harmonicEnergy: init.harmonicEnergy,
       residualEnergy: init.residualEnergy,
     };
@@ -69,6 +81,9 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
         voicingConfidence: cur.voicingConfidence,
         isVoiced: cur.isVoiced,
         octaveAmbiguity: cur.octaveAmbiguity,
+        pitchEffectiveMinHz: cur.pitchEffectiveMinHz,
+        pitchRangeClamped: cur.pitchRangeClamped,
+        pitchNearBoundary: cur.pitchNearBoundary,
         subHarmonicity: cur.subHarmonicity,
         shf: cur.shf,
         energySubHarmonicity: cur.energySubHarmonicity,
@@ -78,7 +93,10 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
         latencyMs: cur.latencyMs,
         frameProcessTimeMs: cur.frameProcessTimeMs,
         cpuLoadRatio: cur.cpuLoadRatio,
-        overload: cur.overload,
+        estimatedOverload: cur.estimatedOverload,
+        quantumMaxMs: cur.quantumMaxMs,
+        quantumBudgetMs: cur.quantumBudgetMs,
+        quantumDeadlineExceededCount: cur.quantumDeadlineExceededCount,
         harmonicEnergy: cur.harmonicEnergy,
         residualEnergy: cur.residualEnergy,
       });
@@ -103,6 +121,7 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
         <div className="font-mono tabular-nums text-[10px] text-[#5B6068] mt-0.5">
           {d.noteLabel} {centsStr}
           {d.octaveAmbiguity ? ' · Oct?' : ''}
+          {d.pitchRangeClamped ? ` · ≥${Math.ceil(d.pitchEffectiveMinHz)}Hz` : ''}
         </div>
       </div>
 
@@ -182,21 +201,28 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine }) =
         </div>
       </div>
 
-      {/* DSP Frame Execution Time */}
+      {/* DSP Frame / Quantum Timing */}
       <div className="bg-[#FAF9F6] px-3 py-2 flex flex-col justify-between">
-        <span className="text-[10px] font-medium text-[#666B73]">Frame Compute</span>
+        <span className="text-[10px] font-medium text-[#666B73]">Frame / Quantum</span>
         <div className="flex items-baseline gap-1 mt-0.5">
           <span
             className={`font-mono tabular-nums text-[15px] font-semibold ${
-              d.overload ? 'text-[#B91C1C]' : 'text-[#1A1C1E]'
+              d.estimatedOverload || d.quantumDeadlineExceededCount > 0
+                ? 'text-[#B91C1C]'
+                : 'text-[#1A1C1E]'
             }`}
           >
             {d.frameProcessTimeMs.toFixed(2)}
           </span>
           <span className="font-mono text-[10px] text-[#666B73]">ms</span>
         </div>
-        <div className="font-mono tabular-nums text-[10px] text-[#5B6068] mt-0.5">
-          {d.overload ? 'Overload' : `${(d.cpuLoadRatio * 100).toFixed(1)}% hop`}
+        <div
+          className="font-mono tabular-nums text-[10px] text-[#5B6068] mt-0.5"
+          title="Software timing estimate vs quantum budget (not a measured hardware dropout)"
+        >
+          {d.quantumDeadlineExceededCount > 0
+            ? `Q>${d.quantumBudgetMs.toFixed(1)}ms: ${d.quantumDeadlineExceededCount}`
+            : `${(d.cpuLoadRatio * 100).toFixed(1)}% hop`}
         </div>
       </div>
     </div>

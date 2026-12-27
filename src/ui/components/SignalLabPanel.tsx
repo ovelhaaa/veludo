@@ -187,7 +187,7 @@ export const SignalLabPanel: React.FC<SignalLabPanelProps> = ({
       <div className="lg:col-span-5 bg-[#FAF9F6] border border-[#D2CFC6] rounded-[2px] flex flex-col">
         <div className="px-4 py-2.5 border-b border-[#D2CFC6] bg-[#EAE8E2] flex items-center justify-between">
           <h2 className="text-[12px] font-semibold text-[#1A1C1E]">
-            Test Signal Presets (12 Reference Cases)
+            Test Signal Presets ({SIGNAL_PRESET_CATALOG.length} Reference Cases)
           </h2>
           <span className="font-mono text-[10px] text-[#5B6068]">Deterministic PRNG</span>
         </div>
@@ -248,8 +248,8 @@ export const SignalLabPanel: React.FC<SignalLabPanelProps> = ({
               variant="light"
               label="Fundamental F0"
               value={config.f0}
-              min={70}
-              max={1000}
+              min={50}
+              max={2000}
               step={1}
               unit=" Hz"
               defaultValue={220}

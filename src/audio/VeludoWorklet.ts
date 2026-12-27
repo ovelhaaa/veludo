@@ -1,15 +1,22 @@
 /**
- * VeludoWorklet — AudioWorkletProcessor executing the exact VeludoEngine DSP core
- * on the dedicated Web Audio rendering thread.
+ * VeludoWorklet — Real-time AudioWorkletProcessor executing the exact VeludoEngine DSP core.
  *
- * Zero DOM/React dependencies. Throttles diagnostic frame telemetry to ~30 Hz
- * so UI updates never stall or contend with audio rendering.
+ * M1.1 Hardening (Sections 6, 7, 8, 9):
+ * - Double-buffered transferable ArrayBuffer return pool (2 pre-allocated slots):
+ *   eliminates per-frame Float32Array allocations during spectral telemetry.
+ * - Automatic stale-frame drop when the main thread is busy (never queues unbounded messages
+ *   and never allocates fallback buffers on the audio thread).
+ * - Runtime-configurable telemetry mode ('full' | 'scalar' | 'off') and update rate (Hz).
+ * - Scalar-only path transfers zero ArrayBuffers; 'off' mode emits zero IPC messages.
+ * - Musical note text formatting is never performed on the audio thread.
+ * - Measures real total AudioWorklet `process()` quantum execution time (including downmix,
+ *   FFT/IFFT, STFT, OLA, analysis, and output copy) against exact quantum budget.
  */
 
+import { MAX_DIAG_PEAKS, TelemetryMode } from '../dsp/engine/Diagnostics';
 import { VeludoParameters } from '../dsp/engine/Parameters';
 import { VeludoEngine } from '../dsp/engine/VeludoEngine';
 
-// Minimal AudioWorkletGlobalScope typings for strict TS compilation without DOM conflicts
 declare const sampleRate: number;
 
 declare abstract class AudioWorkletProcessor {
@@ -29,42 +36,146 @@ declare function registerProcessor(
   }) => AudioWorkletProcessor
 ): void;
 
+// Fixed-capacity packed spectral telemetry buffer layout (supports up to FFT 4096 -> 2049 bins):
+// [0 .. MAX_BINS-1]:                       originalMagDb
+// [MAX_BINS .. 2*MAX_BINS-1]:              processedMagDb
+// [2*MAX_BINS .. 3*MAX_BINS-1]:            deltaMagDb
+// [3*MAX_BINS .. 4*MAX_BINS-1]:            spectralMask
+// [4*MAX_BINS .. +MAX_PEAKS]:              harmonicPeakFreqs
+// [4*MAX_BINS + MAX_PEAKS .. +MAX_PEAKS]:  harmonicPeakDb
+// [4*MAX_BINS + 2*MAX_PEAKS .. +MAX_PEAKS]:subHarmonicPeakFreqs
+// [4*MAX_BINS + 3*MAX_PEAKS .. +MAX_PEAKS]:subHarmonicPeakDb
+export const TELEMETRY_MAX_BINS = 2049;
+export const TELEMETRY_PACKED_FLOATS = TELEMETRY_MAX_BINS * 4 + MAX_DIAG_PEAKS * 4;
+const POOL_SLOTS = 2;
+
+// Compact scalar packet (31 float64 values) — zero string allocations on audio thread!
+export const SCALAR_PACKET_LEN = 31;
+
 interface WorkletMessage {
-  type: 'setParams' | 'reset' | 'setDiagRate';
+  type:
+    | 'setParams'
+    | 'reset'
+    | 'setTelemetryMode'
+    | 'setTelemetryHz'
+    | 'setStructuralLock'
+    | 'returnBuffers';
   params?: Partial<VeludoParameters>;
-  intervalSamples?: number;
+  mode?: TelemetryMode;
+  hz?: number;
+  locked?: boolean;
+  spectralBuffer?: ArrayBuffer;
+  scalarBuffer?: ArrayBuffer;
+}
+
+function workletNowMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return -1;
 }
 
 class VeludoWorkletProcessor extends AudioWorkletProcessor {
   private readonly engine: VeludoEngine;
+  private readonly sr: number;
   private monoIn: Float32Array;
   private monoOut: Float32Array;
+
+  private telemetryMode: TelemetryMode = 'full';
   private samplesSinceDiag: number = 0;
   private diagIntervalSamples: number;
+  private droppedVisualFrames: number = 0;
+
+  // Double-buffered transferable pools (owned by audio thread while in pool, returned by main thread)
+  private readonly spectralPool: Array<ArrayBuffer | null>;
+  private readonly scalarPool: Array<ArrayBuffer | null>;
+
+  // Worklet-level quantum execution timing (measures entire process() duration)
+  private quantumMaxMs: number = 0.0;
+  private quantumDeadlineExceeded: number = 0;
+  private quantumCount: number = 0;
 
   constructor(options?: { processorOptions?: { initialParams?: Partial<VeludoParameters> } }) {
     super();
-    const sr = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 48000;
-    this.engine = new VeludoEngine(sr, options?.processorOptions?.initialParams);
+    this.sr = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 48000;
+    this.engine = new VeludoEngine(this.sr, options?.processorOptions?.initialParams);
     this.monoIn = new Float32Array(256);
     this.monoOut = new Float32Array(256);
-    // ~30 Hz UI telemetry update cadence
-    this.diagIntervalSamples = Math.max(512, Math.round(sr / 30));
+    this.diagIntervalSamples = Math.max(512, Math.round(this.sr / 30));
+
+    this.spectralPool = new Array<ArrayBuffer | null>(POOL_SLOTS);
+    this.scalarPool = new Array<ArrayBuffer | null>(POOL_SLOTS);
+    for (let i = 0; i < POOL_SLOTS; i++) {
+      this.spectralPool[i] = new ArrayBuffer(TELEMETRY_PACKED_FLOATS * Float32Array.BYTES_PER_ELEMENT);
+      this.scalarPool[i] = new ArrayBuffer(SCALAR_PACKET_LEN * Float64Array.BYTES_PER_ELEMENT);
+    }
 
     this.port.onmessage = (event: MessageEvent<WorkletMessage>) => {
       const msg = event.data;
       if (!msg) return;
-      if (msg.type === 'setParams' && msg.params) {
-        this.engine.setParameters(msg.params, false);
-      } else if (msg.type === 'reset') {
-        this.engine.reset();
-      } else if (msg.type === 'setDiagRate' && typeof msg.intervalSamples === 'number') {
-        this.diagIntervalSamples = Math.max(512, msg.intervalSamples);
+      switch (msg.type) {
+        case 'setParams':
+          if (msg.params) {
+            this.engine.setParameters(msg.params, false);
+          }
+          break;
+        case 'reset':
+          this.engine.reset();
+          this.quantumMaxMs = 0.0;
+          this.quantumDeadlineExceeded = 0;
+          this.quantumCount = 0;
+          this.droppedVisualFrames = 0;
+          break;
+        case 'setTelemetryMode':
+          if (msg.mode === 'full' || msg.mode === 'scalar' || msg.mode === 'off') {
+            this.telemetryMode = msg.mode;
+            this.engine.setTelemetryMode(msg.mode);
+          }
+          break;
+        case 'setTelemetryHz':
+          if (typeof msg.hz === 'number' && Number.isFinite(msg.hz)) {
+            const clampedHz = Math.max(2, Math.min(60, msg.hz));
+            this.diagIntervalSamples = Math.max(512, Math.round(this.sr / clampedHz));
+          }
+          break;
+        case 'setStructuralLock':
+          this.engine.setStructuralLock(Boolean(msg.locked));
+          break;
+        case 'returnBuffers':
+          if (msg.scalarBuffer && msg.scalarBuffer.byteLength > 0) {
+            this.returnToPool(this.scalarPool, msg.scalarBuffer);
+          }
+          if (msg.spectralBuffer && msg.spectralBuffer.byteLength > 0) {
+            this.returnToPool(this.spectralPool, msg.spectralBuffer);
+          }
+          break;
       }
     };
   }
 
+  private acquireFromPool(pool: Array<ArrayBuffer | null>): ArrayBuffer | null {
+    for (let i = 0; i < pool.length; i++) {
+      const buf = pool[i];
+      if (buf !== null && buf.byteLength > 0) {
+        pool[i] = null;
+        return buf;
+      }
+    }
+    return null;
+  }
+
+  private returnToPool(pool: Array<ArrayBuffer | null>, buf: ArrayBuffer): void {
+    for (let i = 0; i < pool.length; i++) {
+      if (pool[i] === null) {
+        pool[i] = buf;
+        return;
+      }
+    }
+  }
+
   public process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+    const tStart = this.telemetryMode !== 'off' ? workletNowMs() : -1;
+
     const input = inputs[0];
     const output = outputs[0];
 
@@ -93,7 +204,6 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
         monoIn[i] = ch0[i];
       }
     } else {
-      // Downmix stereo/multi-channel to mono for monophonic vocal processing
       const ch0 = input[0];
       const ch1 = input[1];
       for (let i = 0; i < numSamples; i++) {
@@ -103,7 +213,6 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
 
     this.engine.processBlock(monoIn, monoOut, numSamples);
 
-    // Copy processed mono signal to all output channels (typically L/R)
     for (let ch = 0; ch < output.length; ch++) {
       const outCh = output[ch];
       for (let i = 0; i < numSamples; i++) {
@@ -111,97 +220,148 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
       }
     }
 
-    // Throttled diagnostics emission (decoupled from audio render quantum)
+    // Measure complete worklet process() quantum elapsed time
+    let quantumLastMs = 0.0;
+    const quantumBudgetMs = (numSamples / this.sr) * 1000.0;
+    if (tStart >= 0) {
+      const tEnd = workletNowMs();
+      if (tEnd >= tStart) {
+        quantumLastMs = tEnd - tStart;
+        this.quantumCount++;
+        if (quantumLastMs > this.quantumMaxMs) {
+          this.quantumMaxMs = quantumLastMs;
+        }
+        if (quantumLastMs > quantumBudgetMs) {
+          this.quantumDeadlineExceeded++;
+        }
+      }
+    }
+
+    if (this.telemetryMode === 'off') {
+      return true;
+    }
+
     this.samplesSinceDiag += numSamples;
     if (this.samplesSinceDiag >= this.diagIntervalSamples) {
       this.samplesSinceDiag = 0;
-      const d = this.engine.diagnostics;
+      this.emitPooledDiagnostics(quantumBudgetMs, quantumLastMs);
+    }
 
-      // Downsample spectrum arrays to <= 513 bins if fftSize=4096 for lightweight IPC
-      const numBins = d.numBins;
-      const origCopy = new Float32Array(numBins);
-      const procCopy = new Float32Array(numBins);
-      const deltaCopy = new Float32Array(numBins);
-      const maskCopy = new Float32Array(numBins);
-      origCopy.set(d.originalMagDb);
-      procCopy.set(d.processedMagDb);
-      deltaCopy.set(d.deltaMagDb);
-      maskCopy.set(d.spectralMask);
+    return true;
+  }
 
-      const hFreqs = new Float32Array(d.harmonicPeakCount);
-      const hDb = new Float32Array(d.harmonicPeakCount);
-      for (let i = 0; i < d.harmonicPeakCount; i++) {
-        hFreqs[i] = d.harmonicPeakFreqs[i];
-        hDb[i] = d.harmonicPeakDb[i];
+  private emitPooledDiagnostics(quantumBudgetMs: number, quantumLastMs: number): void {
+    const scalarBuf = this.acquireFromPool(this.scalarPool);
+    if (scalarBuf === null) {
+      // Main thread has not returned a buffer yet: drop stale frame rather than allocating/queuing
+      this.droppedVisualFrames++;
+      return;
+    }
+
+    let spectralBuf: ArrayBuffer | null = null;
+    if (this.telemetryMode === 'full') {
+      spectralBuf = this.acquireFromPool(this.spectralPool);
+      if (spectralBuf === null) {
+        this.returnToPool(this.scalarPool, scalarBuf);
+        this.droppedVisualFrames++;
+        return;
       }
+    }
 
-      const sFreqs = new Float32Array(d.subHarmonicPeakCount);
-      const sDb = new Float32Array(d.subHarmonicPeakCount);
+    const d = this.engine.diagnostics;
+    const sc = new Float64Array(scalarBuf);
+    sc[0] = d.frameIndex;
+    sc[1] = d.sampleRate;
+    sc[2] = d.fftSize;
+    sc[3] = d.hopSize;
+    sc[4] = d.f0;
+    sc[5] = d.pitchConfidence;
+    sc[6] = d.voicingConfidence;
+    sc[7] = d.isVoiced ? 1 : 0;
+    sc[8] = d.octaveAmbiguity ? 1 : 0;
+    sc[9] = d.pitchEffectiveMinHz;
+    sc[10] = d.pitchEffectiveMaxHz;
+    sc[11] = d.pitchSupportedMinHz;
+    sc[12] = d.pitchRangeClamped ? 1 : 0;
+    sc[13] = d.pitchNearBoundary ? 1 : 0;
+    sc[14] = d.subHarmonicity;
+    sc[15] = d.shf;
+    sc[16] = d.energySubHarmonicity;
+    sc[17] = d.harmonicEnergy;
+    sc[18] = d.subHarmonicEnergy;
+    sc[19] = d.residualEnergy;
+    sc[20] = d.excitationSlopeDbPerKhz;
+    sc[21] = d.transientProbability;
+    sc[22] = d.requestedAmount;
+    sc[23] = d.effectiveAlpha;
+    sc[24] = d.latencySamples;
+    sc[25] = d.frameProcessTimeMs;
+    sc[26] = d.cpuLoadRatio;
+    sc[27] = d.inputRmsDb;
+    sc[28] = d.outputRmsDb;
+    sc[29] = d.levelMatchGainDb;
+    sc[30] = d.numBins;
+
+    if (spectralBuf !== null) {
+      const sp = new Float32Array(spectralBuf);
+      const numBins = Math.min(d.numBins, TELEMETRY_MAX_BINS);
+      const offProc = TELEMETRY_MAX_BINS;
+      const offDelta = TELEMETRY_MAX_BINS * 2;
+      const offMask = TELEMETRY_MAX_BINS * 3;
+      const offHFreq = TELEMETRY_MAX_BINS * 4;
+      const offHDb = offHFreq + MAX_DIAG_PEAKS;
+      const offSFreq = offHDb + MAX_DIAG_PEAKS;
+      const offSDb = offSFreq + MAX_DIAG_PEAKS;
+
+      for (let k = 0; k < numBins; k++) {
+        sp[k] = d.originalMagDb[k];
+        sp[offProc + k] = d.processedMagDb[k];
+        sp[offDelta + k] = d.deltaMagDb[k];
+        sp[offMask + k] = d.spectralMask[k];
+      }
+      for (let i = 0; i < d.harmonicPeakCount; i++) {
+        sp[offHFreq + i] = d.harmonicPeakFreqs[i];
+        sp[offHDb + i] = d.harmonicPeakDb[i];
+      }
       for (let i = 0; i < d.subHarmonicPeakCount; i++) {
-        sFreqs[i] = d.subHarmonicPeakFreqs[i];
-        sDb[i] = d.subHarmonicPeakDb[i];
+        sp[offSFreq + i] = d.subHarmonicPeakFreqs[i];
+        sp[offSDb + i] = d.subHarmonicPeakDb[i];
       }
 
       this.port.postMessage(
         {
           type: 'diagnostics',
-          data: {
-            frameIndex: d.frameIndex,
-            sampleRate: d.sampleRate,
-            fftSize: d.fftSize,
-            hopSize: d.hopSize,
-            f0: d.f0,
-            noteLabel: d.noteLabel,
-            noteCents: d.noteCents,
-            pitchConfidence: d.pitchConfidence,
-            voicingConfidence: d.voicingConfidence,
-            isVoiced: d.isVoiced,
-            octaveAmbiguity: d.octaveAmbiguity,
-            subHarmonicity: d.subHarmonicity,
-            shf: d.shf,
-            energySubHarmonicity: d.energySubHarmonicity,
-            harmonicEnergy: d.harmonicEnergy,
-            subHarmonicEnergy: d.subHarmonicEnergy,
-            residualEnergy: d.residualEnergy,
-            excitationSlopeDbPerKhz: d.excitationSlopeDbPerKhz,
-            transientProbability: d.transientProbability,
-            requestedAmount: d.requestedAmount,
-            effectiveAlpha: d.effectiveAlpha,
-            latencySamples: d.latencySamples,
-            latencyMs: d.latencyMs,
-            frameProcessTimeMs: d.frameProcessTimeMs,
-            cpuLoadRatio: d.cpuLoadRatio,
-            overload: d.overload,
-            inputRmsDb: d.inputRmsDb,
-            outputRmsDb: d.outputRmsDb,
-            levelMatchGainDb: d.levelMatchGainDb,
-            numBins,
-            originalMagDb: origCopy,
-            processedMagDb: procCopy,
-            deltaMagDb: deltaCopy,
-            spectralMask: maskCopy,
-            harmonicPeakCount: d.harmonicPeakCount,
-            harmonicPeakFreqs: hFreqs,
-            harmonicPeakDb: hDb,
-            subHarmonicPeakCount: d.subHarmonicPeakCount,
-            subHarmonicPeakFreqs: sFreqs,
-            subHarmonicPeakDb: sDb,
-          },
+          scalarBuffer: scalarBuf,
+          spectralBuffer: spectralBuf,
+          harmonicPeakCount: d.harmonicPeakCount,
+          subHarmonicPeakCount: d.subHarmonicPeakCount,
+          quantumBudgetMs,
+          quantumLastMs,
+          quantumMaxMs: this.quantumMaxMs,
+          quantumDeadlineExceeded: this.quantumDeadlineExceeded,
+          quantumCount: this.quantumCount,
+          droppedVisualFrames: this.droppedVisualFrames,
         },
-        [
-          origCopy.buffer,
-          procCopy.buffer,
-          deltaCopy.buffer,
-          maskCopy.buffer,
-          hFreqs.buffer,
-          hDb.buffer,
-          sFreqs.buffer,
-          sDb.buffer,
-        ]
+        [scalarBuf, spectralBuf]
+      );
+    } else {
+      this.port.postMessage(
+        {
+          type: 'diagnostics',
+          scalarBuffer: scalarBuf,
+          spectralBuffer: null,
+          harmonicPeakCount: 0,
+          subHarmonicPeakCount: 0,
+          quantumBudgetMs,
+          quantumLastMs,
+          quantumMaxMs: this.quantumMaxMs,
+          quantumDeadlineExceeded: this.quantumDeadlineExceeded,
+          quantumCount: this.quantumCount,
+          droppedVisualFrames: this.droppedVisualFrames,
+        },
+        [scalarBuf]
       );
     }
-
-    return true;
   }
 }
 

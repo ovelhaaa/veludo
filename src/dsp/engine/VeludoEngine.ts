@@ -1,17 +1,15 @@
 /**
  * VeludoEngine — Unified, self-contained mono spectral DSP engine.
  *
- * Identical execution path for:
- * - Real-time AudioWorklet processing
- * - Offline WAV rendering
- * - Automated Vitest verification & benchmarks
- *
- * Guarantees:
- * - Zero dependencies on React, DOM, or Web Audio API.
- * - Pre-allocated internal scratch buffers (zero hot-path allocations).
- * - Sample-accurate latency-aligned dry/wet mixing and Delta Listen (`wet - delayedDry`).
- * - Optional RMS level-matched output comparison.
- * - NaN / Infinity / silence resilience and CPU overload detection.
+ * M1.1 Hardening:
+ * - Supports explicit TelemetryMode ('full' | 'scalar' | 'off') guaranteed not to affect audio output.
+ * - Conservative structural reconfiguration guard: `fftSize` / `windowType` changes are rejected
+ *   while `structuralLock` is enabled (active transport), or cleanly rebuild & reset all buffers
+ *   when unlocked, preserving exact dry/wet latency alignment.
+ * - Tracks both hop-level compute time (estimated software load) AND quantum-level block execution
+ *   time (actual deadline exceedance count vs quantum budget) cleanly without conflating them with
+ *   measured hardware dropouts.
+ * - Exposes module profiling hook for offline DSP benchmarking.
  */
 
 import { FixedDelayLine } from '../core/RingBuffer';
@@ -23,6 +21,8 @@ import {
   dbToLinear,
   DiagnosticsSnapshot,
   linearToDb,
+  ModuleTimingsMs,
+  TelemetryMode,
 } from './Diagnostics';
 import {
   DEFAULT_PARAMETERS,
@@ -47,7 +47,7 @@ export class VeludoEngine {
   private dryDelay: FixedDelayLine;
   public diagnostics: DiagnosticsSnapshot;
 
-  // Scratch buffer for STFT wet output (grown only if blockSize exceeds pre-allocated size)
+  // Scratch buffer for STFT wet output (pre-allocated for up to 4096-sample blocks)
   private wetBuffer: Float32Array;
 
   // Smoothers for click-free automation
@@ -66,9 +66,15 @@ export class VeludoEngine {
   private inMeterSq: number = 0.0;
   private outMeterSq: number = 0.0;
 
-  // Timing & diagnostics
-  private captureDiagnostics: boolean = true;
+  // Telemetry & Structural Policy
+  private telemetryMode: TelemetryMode = 'full';
+  private structuralLocked: boolean = false;
   private readonly boundFrameCallback: STFTFrameCallback;
+
+  // Quantum timing counters (updated inside processBlock when telemetry != 'off')
+  private quantumMaxMs: number = 0.0;
+  private quantumDeadlineExceededCount: number = 0;
+  private quantumTotalCount: number = 0;
 
   constructor(sampleRate: number, initialParams?: Partial<VeludoParameters>) {
     this.sampleRate = sampleRate > 0 ? sampleRate : 48000;
@@ -111,17 +117,16 @@ export class VeludoEngine {
       this.sampleRate
     );
 
-    // ~150 ms RMS envelope time constant for level-matched comparison
     this.rmsCoeff = 1.0 - Math.exp(-1.0 / (0.15 * this.sampleRate));
 
-    // Bind once in constructor so zero closure allocation happens in processBlock
     this.boundFrameCallback = (
       specRe: Float64Array,
       specIm: Float64Array,
       timeFrame: Float64Array,
       frameIndex: number
     ) => {
-      const t0 = nowMs();
+      const measure = this.telemetryMode !== 'off';
+      const t0 = measure ? nowMs() : 0;
       this.processor.processFrame(
         specRe,
         specIm,
@@ -130,13 +135,17 @@ export class VeludoEngine {
         this.params,
         this.stft.windowSpectrumLUT,
         this.diagnostics,
-        this.captureDiagnostics
+        this.telemetryMode
       );
-      const elapsed = nowMs() - t0;
-      const hopBudgetMs = (this.stft.hopSize / this.sampleRate) * 1000.0;
-      this.diagnostics.frameProcessTimeMs = elapsed;
-      this.diagnostics.cpuLoadRatio = hopBudgetMs > 0 ? elapsed / hopBudgetMs : 0;
-      this.diagnostics.overload = elapsed > hopBudgetMs * 0.85;
+      if (measure) {
+        const elapsed = nowMs() - t0;
+        const hopBudgetMs = (this.stft.hopSize / this.sampleRate) * 1000.0;
+        this.diagnostics.frameProcessTimeMs = elapsed;
+        this.diagnostics.cpuLoadRatio = hopBudgetMs > 0 ? elapsed / hopBudgetMs : 0;
+        const estOver = elapsed > hopBudgetMs * 0.85;
+        this.diagnostics.estimatedOverload = estOver;
+        this.diagnostics.overload = estOver;
+      }
     };
   }
 
@@ -152,24 +161,71 @@ export class VeludoEngine {
     return this.stft.hopSize;
   }
 
+  public get isStructuralLocked(): boolean {
+    return this.structuralLocked;
+  }
+
   public getParameters(): VeludoParameters {
     return { ...this.params };
   }
 
-  public setCaptureDiagnostics(enabled: boolean): void {
-    this.captureDiagnostics = enabled;
+  public getModuleTimings(): ModuleTimingsMs {
+    return { ...this.processor.lastModuleTimings };
+  }
+
+  public setModuleProfiling(enabled: boolean): void {
+    this.processor.enableProfiling = enabled;
+  }
+
+  public setTelemetryMode(mode: TelemetryMode): void {
+    this.telemetryMode = mode;
+  }
+
+  public getTelemetryMode(): TelemetryMode {
+    return this.telemetryMode;
   }
 
   /**
-   * Updates parameters. Rebuilds STFT/processor cleanly only when structural
-   * parameters (`fftSize` or `windowType`) change.
+   * Backward-compatible toggle mapping boolean to TelemetryMode.
    */
-  public setParameters(partial: Partial<VeludoParameters>, snapSmoothers: boolean = false): void {
+  public setCaptureDiagnostics(enabled: boolean): void {
+    this.telemetryMode = enabled ? 'full' : 'off';
+  }
+
+  /**
+   * Locks/unlocks structural changes (`fftSize`, `windowType`).
+   * Per M1.1 Section 9, structural reconfiguration is permitted only when transport is stopped.
+   */
+  public setStructuralLock(locked: boolean): void {
+    this.structuralLocked = locked;
+  }
+
+  /**
+   * Updates parameters.
+   * Returns `true` if a structural rebuild (`fftSize` or `windowType`) occurred,
+   * or `false` otherwise. If `structuralLocked` is true, structural fields are preserved
+   * without reallocating mid-stream while continuous parameters still update smoothly.
+   */
+  public setParameters(partial: Partial<VeludoParameters>, snapSmoothers: boolean = false): boolean {
     const prevFft = this.params.fftSize;
     const prevWin = this.params.windowType;
-    this.params = sanitizeParameters(partial, this.params);
 
-    if (this.params.fftSize !== prevFft || this.params.windowType !== prevWin) {
+    const sanitized = sanitizeParameters(partial, this.params);
+    let structuralChanged = false;
+
+    if (sanitized.fftSize !== prevFft || sanitized.windowType !== prevWin) {
+      if (this.structuralLocked) {
+        // Conservative policy: do not reallocate STFT buffers while actively streaming
+        sanitized.fftSize = prevFft;
+        sanitized.windowType = prevWin;
+      } else {
+        structuralChanged = true;
+      }
+    }
+
+    this.params = sanitized;
+
+    if (structuralChanged) {
       this.rebuildPipeline(this.params.fftSize, this.params.windowType);
     }
 
@@ -178,7 +234,7 @@ export class VeludoEngine {
     const bypassVal = this.params.bypass ? 1.0 : 0.0;
     const deltaVal = this.params.deltaListen ? 1.0 : 0.0;
 
-    if (snapSmoothers) {
+    if (snapSmoothers || structuralChanged) {
       this.mixSmoother.snap(mixNorm);
       this.gainSmoother.snap(gainLin);
       this.bypassSmoother.snap(bypassVal);
@@ -189,6 +245,8 @@ export class VeludoEngine {
       this.bypassSmoother.setTarget(bypassVal);
       this.deltaSmoother.setTarget(deltaVal);
     }
+
+    return structuralChanged;
   }
 
   public reset(): void {
@@ -200,6 +258,14 @@ export class VeludoEngine {
     this.levelMatchGain = 1.0;
     this.inMeterSq = 0.0;
     this.outMeterSq = 0.0;
+    this.quantumMaxMs = 0.0;
+    this.quantumDeadlineExceededCount = 0;
+    this.quantumTotalCount = 0;
+
+    this.diagnostics.quantumLastMs = 0.0;
+    this.diagnostics.quantumMaxMs = 0.0;
+    this.diagnostics.quantumDeadlineExceededCount = 0;
+    this.diagnostics.quantumTotalCount = 0;
 
     this.mixSmoother.snap(this.params.mix * 0.01);
     this.gainSmoother.snap(dbToLinear(this.params.outputGainDb));
@@ -221,11 +287,16 @@ export class VeludoEngine {
     this.dryRmsSq = 0.0;
     this.wetRmsSq = 0.0;
     this.levelMatchGain = 1.0;
+    this.inMeterSq = 0.0;
+    this.outMeterSq = 0.0;
+    this.quantumMaxMs = 0.0;
+    this.quantumDeadlineExceededCount = 0;
+    this.quantumTotalCount = 0;
   }
 
   /**
    * Processes a mono block of arbitrary length `numSamples`.
-   * `input` and `output` may safely alias the same buffer.
+   * Audio output is strictly invariant to `telemetryMode`.
    */
   public processBlock(
     input: Float32Array,
@@ -235,6 +306,9 @@ export class VeludoEngine {
     if (numSamples <= 0) {
       return;
     }
+
+    const measureQuantum = this.telemetryMode !== 'off';
+    const blockStartMs = measureQuantum ? nowMs() : 0;
 
     if (this.wetBuffer.length < numSamples) {
       this.wetBuffer = new Float32Array(numSamples);
@@ -262,7 +336,6 @@ export class VeludoEngine {
       let lmGain = 1.0;
       if (useLevelMatch && this.dryRmsSq > 1e-8 && this.wetRmsSq > 1e-8) {
         const targetLm = Math.sqrt(this.dryRmsSq / this.wetRmsSq);
-        // Clamp makeup gain safely within [-6 dB, +6 dB]
         const clampedLm = targetLm < 0.5 ? 0.5 : targetLm > 2.0 ? 2.0 : targetLm;
         this.levelMatchGain += 0.002 * (clampedLm - this.levelMatchGain);
         lmGain = this.levelMatchGain;
@@ -278,24 +351,36 @@ export class VeludoEngine {
       const bypass = this.bypassSmoother.next();
       const delta = this.deltaSmoother.next();
 
-      // Latency-aligned wet/dry blend
       const blended = delayedDry * (1.0 - mix) + matchedWet * mix;
-      // Latency-aligned Delta Listen: exact difference (processed - delayedDry)
       const deltaSig = matchedWet - delayedDry;
 
-      // Crossfade normal vs delta, then bypass
       const monitorSig = blended * (1.0 - delta) + deltaSig * delta;
       const finalSig = (monitorSig * (1.0 - bypass) + delayedDry * bypass) * outGain;
 
       const safeOut = Number.isFinite(finalSig) ? finalSig : 0.0;
       output[i] = safeOut;
 
-      // Metering envelopes
       this.inMeterSq += rmsC * (safeIn * safeIn - this.inMeterSq);
       this.outMeterSq += rmsC * (safeOut * safeOut - this.outMeterSq);
     }
 
-    if (this.captureDiagnostics) {
+    if (measureQuantum) {
+      const quantumElapsedMs = nowMs() - blockStartMs;
+      const quantumBudgetMs = (numSamples / this.sampleRate) * 1000.0;
+      this.quantumTotalCount++;
+      if (quantumElapsedMs > this.quantumMaxMs) {
+        this.quantumMaxMs = quantumElapsedMs;
+      }
+      if (quantumElapsedMs > quantumBudgetMs) {
+        this.quantumDeadlineExceededCount++;
+      }
+
+      this.diagnostics.quantumBudgetMs = quantumBudgetMs;
+      this.diagnostics.quantumLastMs = quantumElapsedMs;
+      this.diagnostics.quantumMaxMs = this.quantumMaxMs;
+      this.diagnostics.quantumDeadlineExceededCount = this.quantumDeadlineExceededCount;
+      this.diagnostics.quantumTotalCount = this.quantumTotalCount;
+
       this.diagnostics.inputRmsDb = linearToDb(Math.sqrt(Math.max(0.0, this.inMeterSq)));
       this.diagnostics.outputRmsDb = linearToDb(Math.sqrt(Math.max(0.0, this.outMeterSq)));
       this.diagnostics.levelMatchGainDb = linearToDb(this.levelMatchGain, -12.0);

@@ -1,13 +1,27 @@
 /**
  * Pre-allocated diagnostic frame snapshot and informational pitch-to-note utilities.
- * All data originates directly from the real-time DSP pipeline.
+ *
+ * M1.1 Hardening:
+ * - Musical note string formatting (`freqToMusicalNote`) is strictly executed on the
+ *   main/UI thread, never inside the real-time DSP hot path.
+ * - Exposes effective vs supported pitch detection range and clamping warning.
+ * - Distinguishes hop-level compute time, estimated software overload, and quantum-level
+ *   deadline exceedances cleanly without conflating them with measured audio dropouts.
  */
 
 export const MAX_DIAG_PEAKS = 96;
 
-export interface DiagnosticPeak {
-  freq: number;
-  db: number;
+export type TelemetryMode = 'full' | 'scalar' | 'off';
+
+export interface ModuleTimingsMs {
+  peaks: number;
+  pitch: number;
+  voicing: number;
+  classify: number;
+  roughness: number;
+  transient: number;
+  adaptive: number;
+  transform: number;
 }
 
 export interface DiagnosticsSnapshot {
@@ -16,7 +30,7 @@ export interface DiagnosticsSnapshot {
   fftSize: number;
   hopSize: number;
 
-  // Pitch & Voicing
+  // Pitch & Voicing (noteLabel formatted on UI thread, not DSP hot path)
   f0: number;
   noteLabel: string;
   noteCents: number;
@@ -24,6 +38,13 @@ export interface DiagnosticsSnapshot {
   voicingConfidence: number;
   isVoiced: boolean;
   octaveAmbiguity: boolean;
+
+  // Pitch range transparency (M1.1 Section 5)
+  pitchEffectiveMinHz: number;
+  pitchEffectiveMaxHz: number;
+  pitchSupportedMinHz: number;
+  pitchRangeClamped: boolean;
+  pitchNearBoundary: boolean;
 
   // Roughness & Energy breakdown
   subHarmonicity: number;
@@ -39,12 +60,21 @@ export interface DiagnosticsSnapshot {
   requestedAmount: number;
   effectiveAlpha: number;
 
-  // Real-Time Performance & Metering
+  // Real-Time Performance & Metering (explicitly separated software estimates vs deadlines)
   latencySamples: number;
   latencyMs: number;
   frameProcessTimeMs: number;
   cpuLoadRatio: number;
-  overload: boolean;
+  estimatedOverload: boolean; // Hop compute > 85% of hop budget (software estimate)
+  overload: boolean; // Alias preserved for backwards UI compatibility
+
+  // Quantum-level timing (128-sample AudioWorklet deadline tracking)
+  quantumBudgetMs: number;
+  quantumLastMs: number;
+  quantumMaxMs: number;
+  quantumDeadlineExceededCount: number;
+  quantumTotalCount: number;
+
   inputRmsDb: number;
   outputRmsDb: number;
   levelMatchGainDb: number;
@@ -70,7 +100,8 @@ const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 
 
 /**
  * Informational conversion of F0 (Hz) to nearest 12-TET note name and cent offset.
- * Strictly for display — pitch is NEVER quantized in DSP.
+ * Strictly for UI/main-thread display — NEVER called inside the audio thread hot path,
+ * and pitch is NEVER quantized in DSP.
  */
 export function freqToMusicalNote(freqHz: number): { label: string; cents: number } {
   if (!Number.isFinite(freqHz) || freqHz < 20.0 || freqHz > 10000.0) {
@@ -93,6 +124,7 @@ export function createDiagnosticsSnapshot(
   sampleRate: number
 ): DiagnosticsSnapshot {
   const numBins = (fftSize >>> 1) + 1;
+  const supportedMinHz = sampleRate / Math.max(32, Math.floor(fftSize * 0.62));
   return {
     frameIndex: 0,
     sampleRate,
@@ -106,6 +138,12 @@ export function createDiagnosticsSnapshot(
     voicingConfidence: 0,
     isVoiced: false,
     octaveAmbiguity: false,
+
+    pitchEffectiveMinHz: Math.max(65, supportedMinHz),
+    pitchEffectiveMaxHz: 1500,
+    pitchSupportedMinHz: supportedMinHz,
+    pitchRangeClamped: 65 < supportedMinHz - 0.1,
+    pitchNearBoundary: false,
 
     subHarmonicity: 0,
     shf: 0,
@@ -123,7 +161,15 @@ export function createDiagnosticsSnapshot(
     latencyMs: (fftSize / sampleRate) * 1000.0,
     frameProcessTimeMs: 0,
     cpuLoadRatio: 0,
+    estimatedOverload: false,
     overload: false,
+
+    quantumBudgetMs: (128 / sampleRate) * 1000.0,
+    quantumLastMs: 0,
+    quantumMaxMs: 0,
+    quantumDeadlineExceededCount: 0,
+    quantumTotalCount: 0,
+
     inputRmsDb: -96,
     outputRmsDb: -96,
     levelMatchGainDb: 0,

@@ -57,31 +57,42 @@ Measured on 1.5 s synthetic test signals (`f0 = 220 Hz`, `subHarmonicLevel = 0.4
 - **Mode A** achieves deeper absolute attenuation of stationary artificial sub-harmonics (`+16.8 to +18.3 dB` deeper than Mode B at maximum settings) because inter-harmonic bins outside the rendered window main lobes are synthesized as exact zero before residual restoration.
 - **Mode B** exhibits marginally lower primary-harmonic perturbation in complex signals with rapid vibrato or slight inharmonicity, preserves original phase everywhere (`Y[k] = X[k] * G[k]`), and avoids any sinusoidal re-synthesis discontinuity when harmonic peaks drop out or cross bin boundaries.
 
-### 2.3 Real-Time Throughput Across FFT Sizes (2.0 s `formant_vowel` @ 48 kHz, 128-sample blocks)
+### 2.3 Real-Time Throughput & 128-Sample Quantum Deadlines (M1.1 Measured via `npm run benchmark`)
 
-| FFT Size | Hop Size | Hop Budget (ms) | Mode A (ms/frame) | Mode B (ms/frame) | Realtime Factor |
-|---:|---:|---:|---:|---:|---:|
-| 1024 | 256 | 5.33 ms | 0.756 ms | 0.821 ms | 6.5× – 7.1× RT |
-| 2048 | 512 | 10.67 ms | 1.924 ms | 1.990 ms | 5.4× – 5.6× RT |
-| 4096 | 1024 | 21.33 ms | 4.982 ms | 5.027 ms | 4.3× RT |
+Measured on `formant_vowel` (2.0 s @ 48 kHz, Node v22 / V8 — software timings, NOT measured hardware dropouts):
 
-All three FFT configurations sustain real-time processing with `> 4.3×` headroom in single-threaded JavaScript, leaving substantial margin for browser AudioWorklet execution.
+| FFT Size | Hop Size | Hop Budget (ms) | Mean Frame (Mode B) | RT Factor | 128-q Budget | 128-q P95 | 128-q Deadline Exceedances |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1024` | `256` | `5.33 ms` | `0.510 ms` | `9.18×` | `2.667 ms` | `0.802 ms` | `2 / 750 (0.3%)` |
+| `2048` | `512` | `10.67 ms` | `1.541 ms` | `6.28×` | `2.667 ms` | `1.818 ms` | `3 / 750 (0.4%)` |
+| `4096` | `1024` | `21.33 ms` | `4.089 ms` | `4.87×` | `2.667 ms` | `4.712 ms` | **`93 / 750 (12.4%)`** |
+
+> **M1.1 Correction to M1 Throughput Claim:** Although FFT 4096 sustains `4.87×` average real-time throughput over the 21.33 ms hop interval, Web Audio schedules work in 128-sample (`2.667 ms`) quanta. Because synchronous STFT frame execution takes `~4.09 ms` every 8th quantum, **FFT 4096 exceeds the 128-sample quantum deadline on every hop** and is therefore recommended for offline rendering until M2 introduces FFT-accelerated YIN.
+
+### 2.4 Expanded M1.1 Verification Suites
+
+In addition to the 15 original M1 acceptance tests (`src/tests/dsp.test.ts`, preserved unchanged), M1.1 adds:
+- `src/tests/hardening.test.ts` (**14 tests**): `PitchTracker` circular reset & non-finite stress tests; `PitchDetector` requested/supported/effective bounds across 55–1760 Hz & 44.1/48/96 kHz; missing fundamental & octave-jump/pause recovery; telemetry mode bit-invariance; repeated A↔B mask isolation; conservative structural lock; individual (non-aggregated) partial deltas; Mode B wide-vibrato & breath audit; and dedicated Clean Signal Transparency suite.
+- `src/tests/golden.test.ts` (**1 suite / 8 fixtures**): Bit-exact SHA-256 parity across 8 committed golden fixtures (`fixtures/golden/`).
+
+Full M1 vs M1.1 comparison tables and per-module profiling are documented in [`M1_1_RESULTS.md`](./M1_1_RESULTS.md) and [`GOLDEN_FIXTURES.md`](./GOLDEN_FIXTURES.md).
 
 ---
 
 ## 3. Known Limitations & Open Problems
 
-1. **Extreme Low-Pitch Growl (`F0 < 100 Hz` with Strong FM/Sub-Harmonics)**: Consistent with Fabig & Janer Section 6, when fundamental frequency is very low and heavily frequency-modulated, harmonic spacing (`< 100 Hz`) approaches the Kaiser-Bessel main-lobe width at `FFT = 2048` (`~70–80 Hz`). Switching to `FFT = 4096` improves spectral resolution at the expense of higher latency (`85.3 ms` at 48 kHz) and slower transient response.
-2. **Severe Period Doubling Where Sub-Harmonics Exceed Primary Harmonics (`subLevel > 0.85`)**: If sub-harmonic partials become equal to or louder than the intended harmonic partials across the entire spectrum, the acoustic stimulus itself becomes perceptually ambiguous with an octave-lower fundamental; `PitchDetector` may legitimately report $f_0/2$.
-3. **Strong Wide Vibrato (`> 100 cents`) at `FFT = 4096`**: Long analysis windows smear rapidly modulated upper harmonics (`> 2.5 kHz`) across multiple bins. Increasing `Harmonic Tolerance` or using `FFT = 2048` mitigates unintended attenuation of high vibrato partials.
-4. **Monophonic Assumption**: Polyphonic signals, double-tracked vocals, or heavy reverb tails violate the single-F0 harmonic comb assumption and will reduce pitch confidence (triggering graceful EAC retreat toward neutral).
-5. **YIN Computational Cost**: Time-domain CMNDF (`O(W * maxLag)`) accounts for the majority of the ~1.9 ms/frame compute time at `FFT = 2048`. In M2, FFT-accelerated autocorrelation (Wiener–Khinchin theorem) can cut pitch detection cost by ~5× without changing accuracy.
+1. **FFT 4096 Real-Time 128-Sample Quantum Deadline**: Exceeds the `2.667 ms` budget on every hop quantum due to `O(W · maxLag)` YIN (`72.3%`) and median noise floor (`24.7%`).
+2. **Low-Bass Clamping at FFT 1024**: At 48 kHz / FFT 1024, `supportedMinFreqHz ≈ 75.7 Hz` (`151.4 Hz` at 96 kHz). Now transparently clamped and surfaced in `DiagnosticsBar`.
+3. **Extreme Low-Pitch Growl (`F0 < 100 Hz` with Strong FM/Sub-Harmonics)**: Consistent with Fabig & Janer Section 6, harmonic spacing (`< 100 Hz`) approaches the Kaiser-Bessel main-lobe width at `FFT = 2048`.
+4. **Severe Period Doubling Where Sub-Harmonics Exceed Primary Harmonics (`subLevel > 0.85`)**: The acoustic stimulus becomes genuinely ambiguous with an octave-lower fundamental.
+5. **Strong Wide Vibrato (`> 100 cents`)**: Mode B's global inter-harmonic attenuation slightly attenuates wide FM sidebands (`-0.30 dB` energy delta at 120 cents); targeted sub-harmonic notching is scoped for M2.
+6. **Monophonic Assumption**: Polyphonic mixes or heavy reverb tails reduce pitch confidence (triggering graceful EAC retreat toward neutral).
 
 ---
 
 ## 4. Conclusions Requiring Human Auditory Evaluation
 
 Objective spectral metrics confirm that both algorithms cleanly separate and attenuate sub-harmonics while preserving primary partials and residual noise floors. However, the following questions **cannot be settled objectively** and require controlled blind A/B listening tests on real recorded vocal performances:
-- Whether **Mode B's** phase-preserving soft masking sounds more organic and less "phasey/sinusoidal" than **Mode A's** harmonic peak rendering on expressive rock/jazz vocals (the primary M1 experimental hypothesis).
+- Whether **Mode B's** phase-preserving soft masking sounds more organic and less "phasey/sinusoidal" than **Mode A's** harmonic peak rendering on expressive rock/jazz vocals.
 - Optimal perceptual balance between `Residual Preserve`, `Attack/Release`, and `Adaptive` sensitivity across different vocal timbres (breathy mezzo, pressed baritone, chest growl, fry).
 - Audibility of `42.7 ms` (`FFT = 2048`) latency during live microphone monitoring versus studio post-production playback.

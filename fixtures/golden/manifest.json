@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "1.1.0",
+  "generatorVersion": "VELUDO-M1.1",
+  "fixtureCount": 8,
+  "fixtures": [
+    {
+      "fixtureId": "01_mode_a_period_tripling",
+      "file": "01_mode_a_period_tripling.json",
+      "inputSha256": "d6e95fa586dd3fb3e58aa900baa529092aed767592c2394efa9b71f4981643d5",
+      "outputSha256": "478e264d23b31ee4ee160b6e9591da2da0ac5f3f416987e7ff594ce1d7fad2d1",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "02_mode_b_period_tripling",
+      "file": "02_mode_b_period_tripling.json",
+      "inputSha256": "d6e95fa586dd3fb3e58aa900baa529092aed767592c2394efa9b71f4981643d5",
+      "outputSha256": "311ab371e2ac85ba5ff7e673360c36f9b16571e38a812489b74865287ed98beb",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "03_neutral_reconstruction",
+      "file": "03_neutral_reconstruction.json",
+      "inputSha256": "9be41d2a28fdb1bf7dfd6197812ddc06f9ca50a79de1cbd4d0d621680cfd280c",
+      "outputSha256": "c219a574ff47b67c90b19e5858fe8ac4e60ae7b8790b4c390acb83b4924dc558",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "04_delta_listen",
+      "file": "04_delta_listen.json",
+      "inputSha256": "090425b46e81749b4c319990b8c71892c623e1bc3f324b84582289815b15bf24",
+      "outputSha256": "e669a43afc9756633931d7c8d96fe577efea985a9d5967a4cb17982966aec2d2",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "05_dry_wet_mix_50",
+      "file": "05_dry_wet_mix_50.json",
+      "inputSha256": "004e7940df5d64492c54b62dcb2ef44cd70b4c3116abce7173dd9c16f0c6e8e0",
+      "outputSha256": "a2c6cb2dff63ec62bd432d6c0093b4276aaa5817aa80bb9a3e91602f8eaf014e",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "06_stationary_harmonic_clean",
+      "file": "06_stationary_harmonic_clean.json",
+      "inputSha256": "3bedc3338f5e63d2bfa72b987f961c71e89924bdd9edf64062863435d9959b79",
+      "outputSha256": "d7122e86ae04e2ea2219cf5bfbc7e5f009f0519561928b615f6d932356a57b0b",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "07_time_varying_formant_phrase",
+      "file": "07_time_varying_formant_phrase.json",
+      "inputSha256": "ac422b07b44a7f6967ac55eb23d8c3d4641ce24903067e4bd8783364647258ad",
+      "outputSha256": "e682c8ad9118aa30488fde6d025869ea2a0d10e84f5133d51a69c6a0a8cd0571",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "08_pause_recovery",
+      "file": "08_pause_recovery.json",
+      "inputSha256": "14d3ee4807c708eb5820ce9d3c6f0247f7b8acdf8434ba06c8b9c98757cdb035",
+      "outputSha256": "1681202be59570be79ac6a6fb8a933331a80eb0c9c3f9fe0f5dc1e7b48752862",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    }
+  ]
+}

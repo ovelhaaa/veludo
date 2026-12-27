@@ -3,12 +3,29 @@
  * suppressing transient octave/sub-harmonic jumps while preserving rapid intentional
  * melodic transitions and vibrato.
  *
- * Does NOT quantize pitch to musical semitones (per M1 requirement 6).
+ * M1.1 Hardening:
+ * - Coherent full reset of circular history buffer, write pointer, and count after unvoiced pauses.
+ * - Stability calculation reads strictly valid positive finite entries from the active circular window.
+ * - Strict finite & positive guards preventing NaN / Infinity propagation from invalid inputs.
+ * - Zero heap allocations in `update()`.
+ *
+ * Does NOT quantize pitch to musical semitones.
  */
 
 import { PitchDetector } from './PitchDetector';
 
 const HISTORY_LEN = 8;
+const UNVOICED_RESET_FRAMES = 4;
+
+export interface PitchObservation {
+  hasPitch: boolean;
+  f0: number;
+  confidence: number;
+  candidateCount: number;
+  candidateFreq: Float64Array;
+  candidateScore: Float64Array;
+  candidatePeriodicity: Float64Array;
+}
 
 export class PitchTracker {
   public f0: number = 0.0;
@@ -33,7 +50,11 @@ export class PitchTracker {
     this.octaveJumpSuppressed = false;
     this.prevF0 = 0.0;
     this.unvoicedFrames = 0;
-    this.historyF0.fill(0);
+    this.clearHistory();
+  }
+
+  private clearHistory(): void {
+    this.historyF0.fill(0.0);
     this.historyPos = 0;
     this.historyCount = 0;
   }
@@ -41,41 +62,57 @@ export class PitchTracker {
   /**
    * Selects the temporally consistent pitch from `detector`'s candidate pool.
    */
-  public update(detector: PitchDetector): void {
+  public update(detector: PitchDetector | PitchObservation): void {
     this.octaveJumpSuppressed = false;
 
-    if (!detector.hasPitch || detector.candidateCount === 0) {
+    const rawF0 = detector.f0;
+    const rawConf = detector.confidence;
+    const validRawF0 = Number.isFinite(rawF0) && rawF0 > 0.0;
+    const validRawConf = Number.isFinite(rawConf) && rawConf >= 0.0;
+    const safeRawConf = validRawConf ? (rawConf > 1.0 ? 1.0 : rawConf) : 0.0;
+
+    if (!detector.hasPitch || !validRawF0 || !validRawConf || detector.candidateCount <= 0) {
       this.unvoicedFrames++;
-      // Graceful confidence decay during brief unvoiced dropouts
       this.confidence *= 0.65;
-      if (this.unvoicedFrames >= 4) {
+      if (!Number.isFinite(this.confidence) || this.confidence < 1e-5) {
+        this.confidence = 0.0;
+      }
+      if (this.unvoicedFrames >= UNVOICED_RESET_FRAMES) {
         this.f0 = 0.0;
         this.prevF0 = 0.0;
         this.confidence = 0.0;
         this.stability = 0.0;
-        this.historyCount = 0;
+        this.clearHistory();
       }
       return;
     }
 
     this.unvoicedFrames = 0;
 
-    // If we have a recent reliable F0, re-evaluate candidates with temporal continuity bonus
-    let chosenF0 = detector.f0;
-    let chosenConf = detector.confidence;
+    let chosenF0 = rawF0;
+    let chosenConf = safeRawConf;
 
-    if (this.prevF0 > 0.0) {
+    if (Number.isFinite(this.prevF0) && this.prevF0 > 0.0) {
       let bestCombined = -1e9;
       let bestCandIdx = -1;
       const prevF0 = this.prevF0;
+      const candCount = Math.min(detector.candidateCount, detector.candidateFreq.length);
 
-      for (let i = 0; i < detector.candidateCount; i++) {
+      for (let i = 0; i < candCount; i++) {
         const cf = detector.candidateFreq[i];
         const baseScore = detector.candidateScore[i];
-        const semitoneDiff = Math.abs(12.0 * Math.log2(cf / prevF0));
+        if (!Number.isFinite(cf) || cf <= 0.0 || !Number.isFinite(baseScore)) {
+          continue;
+        }
+        const ratio = cf / prevF0;
+        if (!Number.isFinite(ratio) || ratio <= 0.0) {
+          continue;
+        }
+        const semitoneDiff = Math.abs(12.0 * Math.log2(ratio));
 
         // Smooth Gaussian continuity bonus (~2.5 semitone sigma allows vibrato & fast glides)
-        const continuityBonus = 0.09 * Math.exp(-0.5 * (semitoneDiff / 2.5) * (semitoneDiff / 2.5));
+        const continuityBonus =
+          0.09 * Math.exp(-0.5 * (semitoneDiff / 2.5) * (semitoneDiff / 2.5));
 
         // Mildly penalize exact octave/twelfth jumps unless the new score clearly dominates
         let jumpPenalty = 0.0;
@@ -92,21 +129,23 @@ export class PitchTracker {
 
       if (bestCandIdx >= 0) {
         const trackedRaw = detector.candidateFreq[bestCandIdx];
-        const rawDiffSemi = Math.abs(12.0 * Math.log2(detector.f0 / prevF0));
-        const trackedDiffSemi = Math.abs(12.0 * Math.log2(trackedRaw / prevF0));
+        if (Number.isFinite(trackedRaw) && trackedRaw > 0.0) {
+          const rawDiffSemi = Math.abs(12.0 * Math.log2(rawF0 / prevF0));
+          const trackedDiffSemi = Math.abs(12.0 * Math.log2(trackedRaw / prevF0));
 
-        // If tracker picked a candidate much closer to prevF0 than raw detector's octave jump
-        if (rawDiffSemi > 9.0 && trackedDiffSemi < 3.5) {
-          chosenF0 = trackedRaw;
-          this.octaveJumpSuppressed = true;
-          // Blend confidence slightly lower when continuity override was active
-          chosenConf = Math.min(chosenConf, 0.5 + 0.5 * detector.candidatePeriodicity[bestCandIdx]);
+          if (rawDiffSemi > 9.0 && trackedDiffSemi < 3.5) {
+            chosenF0 = trackedRaw;
+            this.octaveJumpSuppressed = true;
+            const candPer = detector.candidatePeriodicity[bestCandIdx];
+            const safePer = Number.isFinite(candPer) ? Math.max(0.0, Math.min(1.0, candPer)) : 0.0;
+            chosenConf = Math.min(chosenConf, 0.5 + 0.5 * safePer);
+          }
         }
       }
     }
 
     // Light smoothing only for tiny jitter (< 0.8 semitones) so fast pitch glides stay crisp
-    if (this.prevF0 > 0.0) {
+    if (Number.isFinite(this.prevF0) && this.prevF0 > 0.0) {
       const diffSemi = Math.abs(12.0 * Math.log2(chosenF0 / this.prevF0));
       if (diffSemi < 0.8) {
         this.f0 = 0.78 * chosenF0 + 0.22 * this.prevF0;
@@ -117,10 +156,15 @@ export class PitchTracker {
       this.f0 = chosenF0;
     }
 
-    this.prevF0 = this.f0;
-    this.confidence = chosenConf;
+    if (!Number.isFinite(this.f0) || this.f0 <= 0.0) {
+      this.reset();
+      return;
+    }
 
-    // Update circular F0 history to measure pitch stability
+    this.prevF0 = this.f0;
+    this.confidence = Math.max(0.0, Math.min(1.0, chosenConf));
+
+    // Write into circular history and advance pointer cleanly
     this.historyF0[this.historyPos] = this.f0;
     this.historyPos = (this.historyPos + 1) % HISTORY_LEN;
     if (this.historyCount < HISTORY_LEN) {
@@ -132,22 +176,40 @@ export class PitchTracker {
 
   private computeStability(): number {
     const count = this.historyCount;
-    if (count < 2 || this.f0 <= 0.0) {
+    if (count < 2 || !Number.isFinite(this.f0) || this.f0 <= 0.0) {
       return 0.5;
     }
+
     let meanLog = 0.0;
+    let validCount = 0;
+
+    // Traverse strictly the most recent `count` entries written before `historyPos`
     for (let i = 0; i < count; i++) {
-      meanLog += Math.log2(this.historyF0[i]);
+      const idx = (this.historyPos - 1 - i + HISTORY_LEN) % HISTORY_LEN;
+      const val = this.historyF0[idx];
+      if (Number.isFinite(val) && val > 0.0) {
+        meanLog += Math.log2(val);
+        validCount++;
+      }
     }
-    meanLog /= count;
+
+    if (validCount < 2) {
+      return 0.5;
+    }
+    meanLog /= validCount;
 
     let varCents = 0.0;
     for (let i = 0; i < count; i++) {
-      const diffCents = 1200.0 * (Math.log2(this.historyF0[i]) - meanLog);
-      varCents += diffCents * diffCents;
+      const idx = (this.historyPos - 1 - i + HISTORY_LEN) % HISTORY_LEN;
+      const val = this.historyF0[idx];
+      if (Number.isFinite(val) && val > 0.0) {
+        const diffCents = 1200.0 * (Math.log2(val) - meanLog);
+        varCents += diffCents * diffCents;
+      }
     }
-    const stdCents = Math.sqrt(varCents / count);
-    // 0 cents std -> 1.0 stability; 150 cents std (wide glide) -> ~0.37 stability
-    return Math.exp(-(stdCents / 180.0));
+
+    const stdCents = Math.sqrt(Math.max(0.0, varCents / validCount));
+    const stab = Math.exp(-(stdCents / 180.0));
+    return Number.isFinite(stab) ? Math.max(0.0, Math.min(1.0, stab)) : 0.5;
   }
 }

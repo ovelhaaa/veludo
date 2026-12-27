@@ -4,10 +4,15 @@
  * 2. Multi-candidate generation (lowest-CMNDF local minima + explicit 2x, 3x, 0.5x multiples)
  * 3. Spectral harmonic series compatibility & formant-invariant local envelope asymmetry
  *    (cleanly separates intended F0 from f0/2 period-doubling, f0/3 period-tripling,
- *    and 2*f0 octave-up aliases even under strong vocal formant filtering)
+ *    2*f0 octave-up, and 3*f0 formant-harmonic aliases)
  * 4. Spectral harmonic peak frequency refinement for < 2 cents stationary accuracy
  *
- * Zero heap allocations in `detect()`.
+ * M1.1 Hardening:
+ * - Explicit separation of requested, supported, and effective F0 range.
+ * - Pre-allocated YIN buffers sized to maximum supported lag (`maxBufferLag`) so dynamic
+ *   runtime changes to min/max pitch range require zero reallocations.
+ * - Confidence attenuation near the lower temporal resolution limit (e.g. low voices at FFT 1024).
+ * - Zero object allocations in `detect()` and `evaluateSpectralHarmonics()`.
  */
 
 export const MAX_PITCH_CANDIDATES = 20;
@@ -23,18 +28,37 @@ export class PitchDetector {
   public readonly sampleRate: number;
   public readonly fftSize: number;
   public readonly binWidthHz: number;
-  public minFreqHz: number;
-  public maxFreqHz: number;
 
-  private readonly maxLag: number;
-  private readonly minLag: number;
-  private readonly yinWindowSize: number;
+  // Hardware/configuration capacity bounds (fixed for this fftSize & sampleRate)
+  public readonly maxBufferLag: number;
+  public readonly minBufferLag: number;
+  public readonly supportedMinFreqHz: number;
+  public readonly supportedMaxFreqHz: number;
+
+  // User-requested bounds
+  public requestedMinFreqHz: number;
+  public requestedMaxFreqHz: number;
+
+  // Effective bounds actually analyzed by YIN + spectral candidate scoring
+  public effectiveMinFreqHz: number;
+  public effectiveMaxFreqHz: number;
+  public isRangeClamped: boolean = false;
+
+  // Active lag bounds derived dynamically from effectiveMin/MaxFreqHz
+  private activeMinLag: number;
+  private activeMaxLag: number;
+  private activeYinWindowSize: number;
+
+  // Pre-allocated to maxBufferLag + 2 (never reallocated on range changes)
   private readonly diff: Float64Array;
   private readonly cmndf: Float64Array;
-
-  // Scratch buffers for sorting top YIN minima (zero alloc)
   private readonly rawMinFreq: Float64Array;
   private readonly rawMinVal: Float64Array;
+
+  // Pre-allocated scalar scratch for evaluateSpectralHarmonics (zero object return allocation)
+  private evalHarmonicScore: number = 0.0;
+  private evalSubHarmonicPenalty: number = 0.0;
+  private evalOctaveUpPenalty: number = 0.0;
 
   // Candidate arrays (pre-allocated)
   public candidateCount: number = 0;
@@ -49,24 +73,32 @@ export class PitchDetector {
   public bestPeriodicity: number = 0.0;
   public octaveAmbiguity: boolean = false;
   public hasPitch: boolean = false;
+  public nearBoundaryWarning: boolean = false;
 
   constructor(config: PitchDetectorConfig) {
-    this.sampleRate = config.sampleRate;
+    this.sampleRate = config.sampleRate > 0 ? config.sampleRate : 48000;
     this.fftSize = config.fftSize;
-    this.binWidthHz = config.sampleRate / config.fftSize;
-    this.minFreqHz = config.minFreqHz ?? 65.0;
-    this.maxFreqHz = config.maxFreqHz ?? 1500.0;
+    this.binWidthHz = this.sampleRate / this.fftSize;
 
-    // Cap maxLag so yinWindowSize stays >= 38% of fftSize for reliable difference integration
-    const desiredMaxLag = Math.ceil(this.sampleRate / this.minFreqHz);
-    const maxSafeLag = Math.min(desiredMaxLag, Math.floor(this.fftSize * 0.62));
-    this.maxLag = Math.max(32, maxSafeLag);
-    this.minLag = Math.max(4, Math.floor(this.sampleRate / this.maxFreqHz));
-    this.yinWindowSize = this.fftSize - this.maxLag;
+    // Maximum lag preserving >= 38% of fftSize as YIN integration window
+    this.maxBufferLag = Math.max(32, Math.floor(this.fftSize * 0.62));
+    // Minimum lag >= 4 samples (and capped at Nyquist/4 for reliable harmonic support)
+    this.minBufferLag = Math.max(4, Math.floor(this.sampleRate / 2500.0));
 
-    this.diff = new Float64Array(this.maxLag + 2);
-    this.cmndf = new Float64Array(this.maxLag + 2);
+    this.supportedMinFreqHz = this.sampleRate / this.maxBufferLag;
+    this.supportedMaxFreqHz = Math.min(2500.0, this.sampleRate / this.minBufferLag);
 
+    this.requestedMinFreqHz = config.minFreqHz ?? 65.0;
+    this.requestedMaxFreqHz = config.maxFreqHz ?? 1500.0;
+
+    this.effectiveMinFreqHz = this.supportedMinFreqHz;
+    this.effectiveMaxFreqHz = this.supportedMaxFreqHz;
+    this.activeMinLag = this.minBufferLag;
+    this.activeMaxLag = this.maxBufferLag;
+    this.activeYinWindowSize = this.fftSize - this.maxBufferLag;
+
+    this.diff = new Float64Array(this.maxBufferLag + 2);
+    this.cmndf = new Float64Array(this.maxBufferLag + 2);
     this.rawMinFreq = new Float64Array(32);
     this.rawMinVal = new Float64Array(32);
 
@@ -74,6 +106,53 @@ export class PitchDetector {
     this.candidateScore = new Float64Array(MAX_PITCH_CANDIDATES);
     this.candidatePeriodicity = new Float64Array(MAX_PITCH_CANDIDATES);
     this.candidateHarmonicMatch = new Float64Array(MAX_PITCH_CANDIDATES);
+
+    this.setFrequencyRange(this.requestedMinFreqHz, this.requestedMaxFreqHz);
+  }
+
+  /**
+   * Backward-compatible getter aliases reflecting effective analyzed bounds.
+   */
+  public get minFreqHz(): number {
+    return this.effectiveMinFreqHz;
+  }
+
+  public get maxFreqHz(): number {
+    return this.effectiveMaxFreqHz;
+  }
+
+  /**
+   * Updates user-requested pitch bounds without reallocating internal buffers.
+   * Explicitly clamps effective range to what the current FFT size and sample rate support.
+   */
+  public setFrequencyRange(minHz: number, maxHz: number): void {
+    const safeMin = Number.isFinite(minHz) ? Math.max(30.0, minHz) : 65.0;
+    const safeMax = Number.isFinite(maxHz) ? Math.max(safeMin + 20.0, maxHz) : 1500.0;
+
+    this.requestedMinFreqHz = safeMin;
+    this.requestedMaxFreqHz = safeMax;
+
+    const effMin = Math.max(safeMin, this.supportedMinFreqHz);
+    const effMax = Math.min(safeMax, this.supportedMaxFreqHz);
+
+    if (effMax <= effMin + 10.0) {
+      this.effectiveMinFreqHz = this.supportedMinFreqHz;
+      this.effectiveMaxFreqHz = this.supportedMaxFreqHz;
+      this.isRangeClamped = true;
+    } else {
+      this.effectiveMinFreqHz = effMin;
+      this.effectiveMaxFreqHz = effMax;
+      this.isRangeClamped =
+        safeMin < this.supportedMinFreqHz - 0.1 || safeMax > this.supportedMaxFreqHz + 0.1;
+    }
+
+    const desiredMaxLag = Math.ceil(this.sampleRate / this.effectiveMinFreqHz);
+    const desiredMinLag = Math.floor(this.sampleRate / this.effectiveMaxFreqHz);
+
+    this.activeMaxLag = Math.max(this.minBufferLag + 4, Math.min(this.maxBufferLag, desiredMaxLag));
+    this.activeMinLag = Math.max(this.minBufferLag, Math.min(this.activeMaxLag - 4, desiredMinLag));
+    // Fixed integration window bounded by fftSize - activeMaxLag guarantees full overlap for every active lag
+    this.activeYinWindowSize = Math.max(64, this.fftSize - this.activeMaxLag);
   }
 
   public reset(): void {
@@ -85,6 +164,7 @@ export class PitchDetector {
     this.bestPeriodicity = 0.0;
     this.octaveAmbiguity = false;
     this.hasPitch = false;
+    this.nearBoundaryWarning = false;
   }
 
   /**
@@ -96,6 +176,8 @@ export class PitchDetector {
     magSpectrum: Float64Array,
     numBins: number
   ): void {
+    this.nearBoundaryWarning = false;
+
     // 1. Frame RMS silence guard
     const n = this.fftSize;
     let energy = 0.0;
@@ -104,7 +186,7 @@ export class PitchDetector {
       energy += s * s;
     }
     const rms = Math.sqrt(energy / n);
-    if (rms < 5e-4) {
+    if (!Number.isFinite(rms) || rms < 5e-4) {
       this.candidateCount = 0;
       this.f0 = 0.0;
       this.confidence = 0.0;
@@ -114,10 +196,10 @@ export class PitchDetector {
       return;
     }
 
-    // 2. Compute YIN difference function & CMNDF
-    const maxLag = this.maxLag;
-    const minLag = this.minLag;
-    const W = this.yinWindowSize;
+    // 2. Compute YIN difference function & CMNDF strictly across [1 .. activeMaxLag]
+    const maxLag = this.activeMaxLag;
+    const minLag = this.activeMinLag;
+    const W = this.activeYinWindowSize;
     const diff = this.diff;
     const cmndf = this.cmndf;
 
@@ -136,10 +218,14 @@ export class PitchDetector {
       cmndf[tau] = runningSum > 1e-18 ? (sum * tau) / runningSum : 1.0;
     }
 
-    // 3. Collect local minima of CMNDF sorted by deepest minimum (lowest CMNDF value)
+    // 3. Collect local minima of CMNDF sorted by deepest minimum (lowest CMNDF value),
+    //    AND track the first two smallest-lag local minima below YIN threshold (0.30)
+    //    so high-register fundamentals are never crowded out by multi-period integer-lag dips.
     let rawCount = 0;
     let globalMinVal = 1.0;
     let globalMinTau = minLag;
+    let firstDipTau1 = -1;
+    let firstDipTau2 = -1;
 
     for (let tau = minLag + 1; tau < maxLag; tau++) {
       const val = cmndf[tau];
@@ -148,6 +234,13 @@ export class PitchDetector {
         globalMinTau = tau;
       }
       if (val < cmndf[tau - 1] && val <= cmndf[tau + 1] && val < 0.72) {
+        if (val < 0.30) {
+          if (firstDipTau1 < 0) {
+            firstDipTau1 = tau;
+          } else if (firstDipTau2 < 0) {
+            firstDipTau2 = tau;
+          }
+        }
         const refinedTau = this.parabolicRefineLag(tau);
         const freq = this.sampleRate / refinedTau;
         if (rawCount < 32) {
@@ -155,7 +248,6 @@ export class PitchDetector {
           this.rawMinVal[rawCount] = val;
           rawCount++;
         } else {
-          // Replace worst existing minimum if better
           let worstIdx = 0;
           let worstVal = this.rawMinVal[0];
           for (let r = 1; r < 32; r++) {
@@ -188,7 +280,19 @@ export class PitchDetector {
 
     this.candidateCount = 0;
 
-    // Always seed with global minimum and its 2x, 3x, 0.5x multiples first
+    // Seed with classic YIN first-dip (smallest-lag) minima first so true high F0 is always evaluated
+    if (firstDipTau1 > 0) {
+      const f1 = this.sampleRate / this.parabolicRefineLag(firstDipTau1);
+      this.addCandidate(f1);
+      this.addCandidate(f1 * 0.5);
+    }
+    if (firstDipTau2 > 0) {
+      const f2 = this.sampleRate / this.parabolicRefineLag(firstDipTau2);
+      this.addCandidate(f2);
+      this.addCandidate(f2 * 0.5);
+    }
+
+    // Seed with global minimum and its 2x, 3x, 0.5x multiples
     if (globalMinVal < 0.85) {
       const globalFreq = this.sampleRate / this.parabolicRefineLag(globalMinTau);
       this.addCandidate(globalFreq);
@@ -216,7 +320,7 @@ export class PitchDetector {
       return;
     }
 
-    // Precompute total spectral magnitude in harmonic analysis band (50 Hz .. 4500 Hz)
+    // Total spectral magnitude in harmonic analysis band (50 Hz .. 4500 Hz)
     const lowBin = Math.max(1, Math.floor(50.0 / this.binWidthHz));
     const highBin = Math.min(numBins - 1, Math.ceil(4500.0 / this.binWidthHz));
     let totalBandMag = 1e-12;
@@ -224,7 +328,7 @@ export class PitchDetector {
       totalBandMag += magSpectrum[k];
     }
 
-    // 4. Score each candidate combining temporal periodicity + formant-invariant harmonic structure
+    // 4. Score each candidate (zero heap allocation via scalar result fields)
     let bestIdx = 0;
     let bestScore = -1e9;
     let secondBestScore = -1e9;
@@ -236,25 +340,16 @@ export class PitchDetector {
       const cmndfVal = this.interpolateCmndf(tauFloat);
       const periodicity = Math.max(0.0, 1.0 - cmndfVal);
 
-      const specEval = this.evaluateSpectralHarmonics(
-        f,
-        magSpectrum,
-        numBins,
-        totalBandMag
-      );
+      this.evaluateSpectralHarmonics(f, magSpectrum, numBins, totalBandMag);
 
-      // Combined multi-cue objective:
-      // - Periodicity from YIN (weighted so sub-harmonic period-doubling/tripling can't override clear harmonic lattice)
-      // - Harmonic match & peak prominence above inter-harmonic midpoints
-      // - Local envelope-normalized penalties for f0/2, f0/3 sub-harmonic lattices and 2*f0 octave-up aliases
       const score =
         0.36 * periodicity +
-        0.64 * specEval.harmonicScore -
-        specEval.subHarmonicPenalty -
-        specEval.octaveUpPenalty;
+        0.64 * this.evalHarmonicScore -
+        this.evalSubHarmonicPenalty -
+        this.evalOctaveUpPenalty;
 
       this.candidatePeriodicity[i] = periodicity;
-      this.candidateHarmonicMatch[i] = specEval.harmonicScore;
+      this.candidateHarmonicMatch[i] = this.evalHarmonicScore;
       this.candidateScore[i] = score;
 
       if (score > bestScore) {
@@ -271,36 +366,51 @@ export class PitchDetector {
     // 5. Check octave/sub-harmonic ambiguity between top two candidates
     const rawBestFreq = this.candidateFreq[bestIdx];
     const ratio =
-      secondBestFreq > 0 ? Math.max(rawBestFreq / secondBestFreq, secondBestFreq / rawBestFreq) : 1.0;
+      secondBestFreq > 0.0
+        ? Math.max(rawBestFreq / secondBestFreq, secondBestFreq / rawBestFreq)
+        : 1.0;
     this.octaveAmbiguity =
       this.candidateCount >= 2 &&
       bestScore - secondBestScore < 0.12 &&
       (Math.abs(ratio - 2.0) < 0.12 || Math.abs(ratio - 3.0) < 0.15);
 
-    // 6. Refine winning F0 using spectral harmonic parabolic peaks for < 2 cents precision
+    // 6. Refine winning F0 using spectral harmonic parabolic peaks
     const refinedF0 = this.refineFrequencyHarmonic(rawBestFreq, magSpectrum, numBins);
     const bestPer = this.candidatePeriodicity[bestIdx];
     const bestHarm = this.candidateHarmonicMatch[bestIdx];
 
-    // Confidence combines periodicity (or global best periodicity when sub-harmonics reduce T0 periodicity)
-    // and spectral harmonic match
     const effectivePer = Math.max(bestPer, (1.0 - globalMinVal) * 0.85);
     let conf = 0.45 * effectivePer + 0.55 * Math.min(1.0, bestHarm * 1.25);
     if (bestScore < 0.25) {
       conf *= Math.max(0.0, bestScore / 0.25);
     }
-    conf = Math.max(0.0, Math.min(1.0, conf));
+
+    // Attenuate confidence gently when near the lower temporal resolution limit
+    // (fewer than ~1.8 periods fit inside the analysis window, e.g. low bass notes at FFT 1024)
+    const periodsInFrame = (refinedF0 * this.fftSize) / this.sampleRate;
+    if (periodsInFrame < 1.85) {
+      this.nearBoundaryWarning = true;
+      const boundaryFactor = Math.max(0.45, Math.min(1.0, (periodsInFrame - 1.0) / 0.85));
+      conf *= boundaryFactor;
+    }
+
+    conf = Number.isFinite(conf) ? Math.max(0.0, Math.min(1.0, conf)) : 0.0;
 
     this.bestPeriodicity = effectivePer;
     this.confidence = conf;
-    this.hasPitch = conf >= 0.35 && refinedF0 >= this.minFreqHz && refinedF0 <= this.maxFreqHz;
+    this.hasPitch =
+      conf >= 0.35 &&
+      Number.isFinite(refinedF0) &&
+      refinedF0 >= this.effectiveMinFreqHz &&
+      refinedF0 <= this.effectiveMaxFreqHz;
     this.f0 = this.hasPitch ? refinedF0 : 0.0;
   }
 
   private addCandidate(freq: number): void {
     if (
-      freq < this.minFreqHz ||
-      freq > this.maxFreqHz ||
+      !Number.isFinite(freq) ||
+      freq < this.effectiveMinFreqHz ||
+      freq > this.effectiveMaxFreqHz ||
       this.candidateCount >= MAX_PITCH_CANDIDATES
     ) {
       return;
@@ -315,7 +425,7 @@ export class PitchDetector {
   }
 
   private parabolicRefineLag(tau: number): number {
-    if (tau <= 1 || tau >= this.maxLag) {
+    if (tau <= 1 || tau >= this.activeMaxLag) {
       return tau;
     }
     const y0 = this.cmndf[tau - 1];
@@ -325,19 +435,19 @@ export class PitchDetector {
     if (Math.abs(denom) < 1e-12) {
       return tau;
     }
-    let delta = 0.5 * (y0 - y2) / denom;
+    let delta = (0.5 * (y0 - y2)) / denom;
     if (delta > 0.5) delta = 0.5;
     if (delta < -0.5) delta = -0.5;
     return tau + delta;
   }
 
   private interpolateCmndf(tauFloat: number): number {
-    if (tauFloat < this.minLag || tauFloat > this.maxLag) {
+    if (tauFloat < this.activeMinLag || tauFloat > this.activeMaxLag) {
       return 1.0;
     }
     const center = Math.round(tauFloat);
-    const lo = Math.max(this.minLag, center - 1);
-    const hi = Math.min(this.maxLag, center + 1);
+    const lo = Math.max(this.activeMinLag, center - 1);
+    const hi = Math.min(this.activeMaxLag, center + 1);
     let bestVal = this.cmndf[center];
     for (let t = lo; t <= hi; t++) {
       if (this.cmndf[t] < bestVal) {
@@ -368,25 +478,23 @@ export class PitchDetector {
 
   /**
    * Evaluates spectral harmonic compatibility and formant-invariant local sub-harmonic
-   * asymmetry (rho2 for f0/2, rho3 for f0/3, and half-integer check for 2*f0).
+   * asymmetry. Writes results into scalar fields `evalHarmonicScore`, `evalSubHarmonicPenalty`,
+   * `evalOctaveUpPenalty` with zero heap allocations.
    */
   private evaluateSpectralHarmonics(
     f0: number,
     magSpectrum: Float64Array,
     numBins: number,
     totalBandMag: number
-  ): {
-    harmonicScore: number;
-    subHarmonicPenalty: number;
-    octaveUpPenalty: number;
-  } {
+  ): void {
     const binWidth = this.binWidthHz;
     const maxFreq = Math.min(4200.0, this.sampleRate * 0.45);
-    // Cover up to 18 orders so low-frequency sub-harmonic aliases (e.g. 80 Hz -> 1440 Hz)
-    // expose at least 5-6 complete triples (3k) and 8-9 complete doubles (2k)
     const maxOrder = Math.min(18, Math.floor(maxFreq / f0));
     if (maxOrder < 2) {
-      return { harmonicScore: 0.0, subHarmonicPenalty: 0.2, octaveUpPenalty: 0.0 };
+      this.evalHarmonicScore = 0.0;
+      this.evalSubHarmonicPenalty = 0.2;
+      this.evalOctaveUpPenalty = 0.0;
+      return;
     }
 
     const searchBins = f0 < 140.0 ? 1 : Math.max(1, Math.min(2, Math.ceil((0.12 * f0) / binWidth)));
@@ -395,8 +503,6 @@ export class PitchDetector {
     let totalHalfMag = 0.0;
     let halfCount = 0;
 
-    // Formant-invariant local envelope-normalized ratios (unweighted clamped mean so a single
-    // narrow formant straddling one inter-harmonic pair cannot hide a global f0/2 or f0/3 lattice)
     let prevEvenMag = 0.0;
     let prevOddMag = 0.0;
     let rho2Sum = 0.0;
@@ -414,7 +520,6 @@ export class PitchDetector {
     let localThirdUpCount = 0;
     let prevHarmMag = 0.0;
 
-    // Global spectral peak scale to ignore noise-floor harmonics in ratio checks
     let maxHarmMag = 1e-12;
     for (let m = 1; m <= maxOrder; m++) {
       const hm = this.samplePeakNear(m * f0, searchBins, magSpectrum, numBins);
@@ -426,7 +531,6 @@ export class PitchDetector {
       const hMag = this.samplePeakNear(m * f0, searchBins, magSpectrum, numBins);
       totalHarmMag += hMag;
 
-      // Half-integer midpoint (m - 0.5) * f0 for octave-up detection (2*f0 alias)
       if (m >= 2) {
         const midMag = this.samplePeakNear((m - 0.5) * f0, 1, magSpectrum, numBins);
         totalHalfMag += midMag;
@@ -437,7 +541,6 @@ export class PitchDetector {
           localHalfCount++;
         }
 
-        // Third-integer points (m - 2/3)*f0 and (m - 1/3)*f0 for twelfth-up detection (3*f0 formant alias)
         if (f0 >= 200.0 && envRef > minValidEnv) {
           const t1 = this.samplePeakNear((m - 2.0 / 3.0) * f0, 1, magSpectrum, numBins);
           const t2 = this.samplePeakNear((m - 1.0 / 3.0) * f0, 1, magSpectrum, numBins);
@@ -448,7 +551,6 @@ export class PitchDetector {
       }
       prevHarmMag = hMag;
 
-      // Local odd/even ratio rho2 for f0/2 period-doubling detection
       if ((m & 1) === 1) {
         prevOddMag = hMag;
       } else {
@@ -465,7 +567,6 @@ export class PitchDetector {
         prevEvenMag = hMag;
       }
 
-      // Local non-3rd/3rd ratio rho3 for f0/3 period-tripling detection
       const mod3 = m % 3;
       if (mod3 === 1) {
         prevTriNon1 = hMag;
@@ -490,29 +591,25 @@ export class PitchDetector {
     const avgHarm = totalHarmMag / maxOrder;
     const avgHalf = halfCount > 0 ? totalHalfMag / halfCount : 0.0;
 
-    // Harmonic prominence vs midpoints + energy capture
     const prominenceRatio = avgHarm / (avgHarm + avgHalf + 1e-12);
     const energyConcentration = Math.min(1.0, (totalHarmMag * 2.2) / totalBandMag);
-    const harmonicScore = 0.55 * prominenceRatio + 0.45 * energyConcentration;
+    this.evalHarmonicScore = 0.55 * prominenceRatio + 0.45 * energyConcentration;
 
-    // Sub-harmonic alias penalties (formant-invariant!)
     let subHarmonicPenalty = 0.0;
-
     if (rho2Count >= 2) {
       const rho2 = rho2Sum / rho2Count;
-      if (rho2 < 0.80) {
-        subHarmonicPenalty = Math.max(subHarmonicPenalty, (0.80 - rho2) * 1.25);
+      if (rho2 < 0.8) {
+        subHarmonicPenalty = Math.max(subHarmonicPenalty, (0.8 - rho2) * 1.25);
       }
     }
-
     if (rho3Count >= 2) {
       const rho3 = rho3Sum / rho3Count;
-      if (rho3 < 0.80) {
-        subHarmonicPenalty = Math.max(subHarmonicPenalty, (0.80 - rho3) * 1.35);
+      if (rho3 < 0.8) {
+        subHarmonicPenalty = Math.max(subHarmonicPenalty, (0.8 - rho3) * 1.35);
       }
     }
+    this.evalSubHarmonicPenalty = subHarmonicPenalty;
 
-    // Octave-up (2*f0) and twelfth-up (3*f0 formant harmonic) alias penalty
     let octaveUpPenalty = 0.0;
     if (localHalfCount >= 2) {
       const localHalfRatio = localHalfRatioSum / localHalfCount;
@@ -526,18 +623,9 @@ export class PitchDetector {
         octaveUpPenalty = Math.max(octaveUpPenalty, (localThirdRatio - 0.62) * 1.35);
       }
     }
-
-    return {
-      harmonicScore,
-      subHarmonicPenalty,
-      octaveUpPenalty,
-    };
+    this.evalOctaveUpPenalty = octaveUpPenalty;
   }
 
-  /**
-   * Refines the selected F0 using parabolic-interpolated harmonic peak frequencies
-   * (weighted average of f_peak(m) / m for clean low harmonics m = 1..5).
-   */
   private refineFrequencyHarmonic(
     coarseF0: number,
     magSpectrum: Float64Array,
@@ -572,7 +660,7 @@ export class PitchDetector {
         const denom = l0 - 2.0 * l1 + l2;
         let delta = 0.0;
         if (denom < -1e-9) {
-          delta = 0.5 * (l0 - l2) / denom;
+          delta = (0.5 * (l0 - l2)) / denom;
           if (delta > 0.5) delta = 0.5;
           if (delta < -0.5) delta = -0.5;
         }

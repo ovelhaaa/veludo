@@ -1,8 +1,8 @@
-# VELUDO — M1 Architecture Specification
+# VELUDO — M1 / M1.1 Architecture Specification
 
 ## 1. Design Principles & Separation of Concerns
 
-VELUDO M1 is architected with a strict boundary between the portable, pure-TypeScript DSP core and the browser host/UI layers. This ensures bit-identical execution across real-time AudioWorklet rendering, offline WAV export, and automated Node/Vitest verification, while preparing the DSP core for direct translation to C++ (VST3 / GeaStack) in later milestones.
+VELUDO is architected with a strict boundary between the portable, pure-TypeScript DSP core and the browser host/UI layers. This ensures bit-identical execution across real-time AudioWorklet rendering, offline WAV export, automated Node/Vitest verification, and versioned Golden Fixture checks, while preparing the DSP core for direct translation to C++20 (VST3) in later milestones.
 
 ```text
 src/
@@ -15,34 +15,43 @@ src/
       STFT.ts              # Streaming STFT engine (1024/2048/4096, hop N/4, latency = N)
     analysis/              # Frame-level acoustic analysis modules (Struct-of-Arrays)
       SpectralPeakDetector.ts
-      PitchDetector.ts
-      PitchTracker.ts
+      PitchDetector.ts     # Dynamic bounds, pre-allocated maxBufferLag, YIN first-dip seeding
+      PitchTracker.ts      # Coherent circular buffer reset & non-finite guards
       VoicingDetector.ts
       HarmonicClassifier.ts
       RoughnessEstimator.ts
       TransientDetector.ts
+      ValidationMetrics.ts # Individual partial deltas, pitch tracking & clean transparency metrics
     processing/            # Spectral transformation & adaptive control
       HarmonicRenderer.ts  # Mode A (Reference sinusoidal window-convolution renderer)
       ResidualPreserver.ts # Diffuse stochastic noise-floor separator & preserver
       SpectralMask.ts      # Mode B (Phase-preserving adaptive spectral mask G[k])
       AdaptiveController.ts# Expression Adaptive Control (EAC) with attack/release
-      SweetnessProcessor.ts# Per-frame orchestrator
+      SweetnessProcessor.ts# Per-frame orchestrator (isolated appliedGainView vs Mode B mask)
     engine/                # Unified public DSP API
       Parameters.ts        # Parameter bounds, defaults, OnePoleSmoother
-      Diagnostics.ts       # Pre-allocated diagnostic frame snapshot
-      VeludoEngine.ts      # Block-level mono processor (STFT + dry delay + mix/delta/level-match)
+      Diagnostics.ts       # Pre-allocated diagnostic snapshot, TelemetryMode, ModuleTimingsMs
+      VeludoEngine.ts      # Block-level mono processor, structural lock, quantum timing
     signals/
-      SignalLabGenerator.ts# Deterministic seeded 12-preset test signal generator
+      SignalLabGenerator.ts# Deterministic seeded 20-preset test signal generator + ground-truth F0
   audio/                   # Web Audio API & file I/O host layer
-    VeludoWorklet.ts       # AudioWorkletProcessor wrapping VeludoEngine directly
-    AudioEngine.ts         # File/Mic/Signal transport, Worklet bridge, visualization ring store
+    VeludoWorklet.ts       # AudioWorkletProcessor with 2-slot transferable telemetry return pool
+    AudioEngine.ts         # File/Mic/Signal transport, Worklet pool handshake, main-thread note formatting
     OfflineRenderer.ts     # Offline block renderer using the exact VeludoEngine class
     WavExporter.ts         # 16-bit PCM, 24-bit PCM, 32-bit IEEE Float WAV encoder
   ui/                      # Hardware-inspired React interface & 60 fps Canvas plots
     components/
     visualizations/
   tests/
-    dsp.test.ts            # 16 acceptance criteria automated verification suite
+    dsp.test.ts            # M1 16 acceptance criteria suite (15 tests, frozen baseline)
+    hardening.test.ts      # M1.1 PitchTracker/PitchDetector/transitions/transparency suite (14 tests)
+    golden.test.ts         # M1.1 versioned 8-fixture SHA-256 parity verification
+scripts/
+  benchmark.ts             # Offline DSP + Streaming 128-sample quantum benchmark suite
+  generate-golden.ts       # Deterministic versioned golden fixtures generator
+  worklet-smoke.mjs        # Headless Chromium Playwright AudioWorklet smoke test
+fixtures/
+  golden/                  # 8 committed binary+JSON fixtures + manifest.json (schema 1.1.0)
 ```
 
 ## 2. Unified DSP Execution Path
@@ -50,19 +59,21 @@ src/
 Both real-time playback (`VeludoWorklet.ts`) and offline export (`OfflineRenderer.ts`) instantiate and invoke the exact same `VeludoEngine.processBlock(input, output, numSamples)` method.
 
 Because `STFT.ts` accumulates incoming samples into an internal `hopSize` buffer sample-by-sample and triggers frame processing strictly on `hopSize` boundaries:
-- Output is **bit-identical** across any external block size (17, 64, 128, 256, 512, 1024 samples).
+- Output is **bit-identical** across any external block size (17, 64, 128, 256, 512, 1024 samples) and across all telemetry modes (`'full' | 'scalar' | 'off'`).
 - Algorithmic latency is **strictly equal to `fftSize` samples** (e.g., 2048 samples = 42.67 ms at 48 kHz / 46.44 ms at 44.1 kHz).
 - `FixedDelayLine` delays the dry input by exactly `fftSize` samples, guaranteeing sample-accurate alignment for Wet/Dry Mix, Bypass, and Delta Listen (`processed - delayedDry`).
 
-## 3. Real-Time Thread & Memory Discipline
+## 3. Real-Time Thread, Structural Lock & Telemetry Discipline
 
-- **Zero Hot-Path Allocations**: All FFT twiddles, bit-reversal indices, window LUTs, analysis/synthesis frames, peak Struct-of-Arrays, spectral masks, and diagnostic buffers are pre-allocated at construction (or on explicit structural reconfiguration of `fftSize` / `windowType`).
-- **Decoupled UI Telemetry**: `VeludoWorklet` throttles diagnostic messages to ~30 Hz using transferable TypedArrays. `AudioEngine` stores rolling spectrogram and timeline histories in pre-allocated circular buffers outside React state; Canvas plots read directly inside `requestAnimationFrame` without causing per-frame React reconciliations.
-- **Numerical Hardening**: Non-finite inputs (`NaN`, `±Infinity`) are sanitized at the `STFT` and `VeludoEngine` boundaries before entering accumulators or smoothers.
+- **Zero Hot-Path Allocations in `src/dsp/`**: All FFT twiddles, bit-reversal indices, window LUTs, analysis/synthesis frames, YIN lag buffers (`maxBufferLag + 2`), peak Struct-of-Arrays, spectral masks, and diagnostic buffers are pre-allocated at construction.
+- **Double-Buffered Transferable Telemetry Pool**: `VeludoWorklet` recycles 2 pre-allocated `Float64Array` scalar buffers and 2 packed `Float32Array` spectral buffers via `returnBuffers` handshake with `AudioEngine`, dropping stale frames if the main thread lags. Musical note string formatting (`freqToMusicalNote`) runs exclusively on the main/UI thread.
+- **Conservative Structural Lock**: `fftSize` and `windowType` changes are locked (`setStructuralLock(true)`) while transport/microphone streaming is active, preventing mid-stream buffer reallocations or latency jumps.
+- **Mode A / Mode B State Isolation**: `SweetnessProcessor` writes Mode A's equivalent gain curve strictly into `appliedGainView` rather than mutating `spectralMask.mask`, and resets `spectralMask` cleanly on A→B transitions.
+- See [`REALTIME_CONTRACT.md`](./REALTIME_CONTRACT.md) for the complete per-module allocation audit and honest JS/AudioWorklet limits.
 
 ## 4. C++ / VST3 Portability Readiness
 
 The `src/dsp/` directory adheres to strict C++-mappable idioms:
 - Contiguous numeric TypedArrays (`Float32Array`, `Float64Array`, `Int32Array`, `Int16Array`, `Uint8Array`).
 - Struct-of-Arrays peak tables (`MAX_SPECTRAL_PEAKS = 256`, `MAX_PITCH_CANDIDATES = 20`) avoiding dynamic arrays or object graphs in loops.
-- Explicit bounded `for` loops, zero closures in `processBlock`, and deterministic state reset (`reset()`).
+- Versioned binary+JSON Golden Fixtures (`fixtures/golden/`) with SHA-256 digests and documented cross-language float tolerances (see [`GOLDEN_FIXTURES.md`](./GOLDEN_FIXTURES.md)).

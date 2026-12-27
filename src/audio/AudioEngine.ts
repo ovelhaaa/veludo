@@ -2,17 +2,25 @@
  * AudioEngine — Web Audio API host bridging local file playback, Signal Lab buffers,
  * live microphone/interface capture, and the real-time VeludoWorklet DSP node.
  *
- * Diagnostics and rolling timeline histories live in mutable ring structures outside
- * React state so Canvas visualizations can poll at 60 fps without triggering React
- * re-renders per audio frame.
+ * M1.1 Hardening:
+ * - Implements the return side of the Worklet double-buffered transferable telemetry pool
+ *   (immediately returning ArrayBuffers after copying into the main-thread display snapshot).
+ * - Formats musical note strings (`freqToMusicalNote`) strictly on the main thread.
+ * - Enforces conservative structural locking (`setStructuralLock(true)`) during active
+ *   playback or live microphone streaming, and resets DSP state cleanly on seek/stop/source change.
+ * - Exposes runtime `setTelemetryMode('full' | 'scalar' | 'off')` and `setTelemetryHz(hz)`.
  */
 
 import {
   createDiagnosticsSnapshot,
   DiagnosticsSnapshot,
+  freqToMusicalNote,
+  MAX_DIAG_PEAKS,
+  TelemetryMode,
 } from '../dsp/engine/Diagnostics';
 import { DEFAULT_PARAMETERS, VeludoParameters } from '../dsp/engine/Parameters';
 import { renderOffline } from './OfflineRenderer';
+import { TELEMETRY_MAX_BINS } from './VeludoWorklet';
 import { downloadWav, WavBitDepth } from './WavExporter';
 import workletUrl from './VeludoWorklet.ts?worker&url';
 
@@ -34,17 +42,33 @@ export interface AudioTransportState {
   sourceLabel: string;
   isPlaying: boolean;
   isMicActive: boolean;
+  isTransportActive: boolean;
   loop: boolean;
   durationSec: number;
   currentTimeSec: number;
   sampleRate: number;
   hasBuffer: boolean;
+  telemetryMode: TelemetryMode;
   errorMessage: string | null;
 }
 
 export const TIMELINE_CAPACITY = 260;
 export const SPECTROGRAM_COLUMNS = 220;
 export const SPECTROGRAM_BINS = 256;
+
+interface PooledDiagMessage {
+  type: 'diagnostics';
+  scalarBuffer: ArrayBuffer;
+  spectralBuffer: ArrayBuffer | null;
+  harmonicPeakCount: number;
+  subHarmonicPeakCount: number;
+  quantumBudgetMs: number;
+  quantumLastMs: number;
+  quantumMaxMs: number;
+  quantumDeadlineExceeded: number;
+  quantumCount: number;
+  droppedVisualFrames: number;
+}
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -58,6 +82,8 @@ export class AudioEngine {
   private monoSourceData: Float32Array | null = null;
 
   private params: VeludoParameters = { ...DEFAULT_PARAMETERS };
+  private telemetryMode: TelemetryMode = 'full';
+  private telemetryHz: number = 30;
   private sourceMode: InputSourceMode = 'signal';
   private sourceLabel: string = 'Signal Lab — Period Tripling (f0/3)';
   private isPlaying: boolean = false;
@@ -70,13 +96,14 @@ export class AudioEngine {
   // Decoupled real-time visualization store (polled by requestAnimationFrame)
   public latestDiagnostics: DiagnosticsSnapshot = createDiagnosticsSnapshot(2048, 512, 48000);
   public diagnosticsVersion: number = 0;
+  public droppedVisualFrames: number = 0;
 
   // Rolling timeline ring buffer
   public readonly timeline: TimelineEntry[] = [];
   public timelineHead: number = 0;
   public timelineLength: number = 0;
 
-  // Rolling spectrogram rings (log-frequency resampled to SPECTROGRAM_BINS rows)
+  // Rolling spectrogram rings
   public readonly specOrigCols: Float32Array[] = [];
   public readonly specProcCols: Float32Array[] = [];
   public readonly specDeltaCols: Float32Array[] = [];
@@ -128,18 +155,30 @@ export class AudioEngine {
       sourceLabel: this.sourceLabel,
       isPlaying: this.isPlaying,
       isMicActive: this.isMicActive,
+      isTransportActive: this.isPlaying || this.isMicActive,
       loop: this.loop,
       durationSec,
       currentTimeSec,
       sampleRate: this.ctx ? this.ctx.sampleRate : 48000,
       hasBuffer: this.monoSourceData !== null && this.monoSourceData.length > 0,
+      telemetryMode: this.telemetryMode,
       errorMessage: this.errorMessage,
     };
   }
 
   private emitTransport(): void {
     const state = this.getTransportState();
+    this.syncStructuralLock(state.isTransportActive);
     this.transportListeners.forEach((fn) => fn(state));
+  }
+
+  private syncStructuralLock(locked: boolean): void {
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({
+        type: 'setStructuralLock',
+        locked,
+      });
+    }
   }
 
   public getSampleRate(): number {
@@ -150,9 +189,6 @@ export class AudioEngine {
     return this.monoSourceData;
   }
 
-  /**
-   * Lazily initializes AudioContext and loads the VeludoWorklet module.
-   */
   public async ensureAudioContext(): Promise<AudioContext> {
     if (!this.ctx) {
       const AudioCtx =
@@ -177,22 +213,60 @@ export class AudioEngine {
         },
       });
       this.workletNode.connect(this.ctx.destination);
+      this.workletNode.port.postMessage({
+        type: 'setTelemetryMode',
+        mode: this.telemetryMode,
+      });
+      this.workletNode.port.postMessage({
+        type: 'setTelemetryHz',
+        hz: this.telemetryHz,
+      });
       this.workletNode.port.onmessage = (event: MessageEvent) => {
-        const msg = event.data;
-        if (msg && msg.type === 'diagnostics' && msg.data) {
-          this.handleDiagnosticsMessage(msg.data as DiagnosticsSnapshot);
+        const msg = event.data as PooledDiagMessage;
+        if (msg && msg.type === 'diagnostics' && msg.scalarBuffer) {
+          this.handlePooledDiagnostics(msg);
         }
       };
     }
     return this.ctx;
   }
 
+  public setTelemetryMode(mode: TelemetryMode): void {
+    this.telemetryMode = mode;
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'setTelemetryMode', mode });
+    }
+    this.emitTransport();
+  }
+
+  public setTelemetryHz(hz: number): void {
+    this.telemetryHz = Math.max(2, Math.min(60, hz));
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'setTelemetryHz', hz: this.telemetryHz });
+    }
+  }
+
   public setParameters(partial: Partial<VeludoParameters>): void {
-    this.params = { ...this.params, ...partial };
+    const isActive = this.isPlaying || this.isMicActive;
+    const filtered = { ...partial };
+    // Conservative structural guard: ignore FFT/window changes while transport is active
+    if (isActive) {
+      delete filtered.fftSize;
+      delete filtered.windowType;
+    }
+    this.params = { ...this.params, ...filtered };
+
+    // Keep main-thread diagnostics latency/fft metadata coherent when stopped
+    if (!isActive && (filtered.fftSize !== undefined || filtered.windowType !== undefined)) {
+      const sr = this.getSampleRate();
+      const fftSize = this.params.fftSize;
+      this.latestDiagnostics = createDiagnosticsSnapshot(fftSize, fftSize >>> 2, sr);
+    }
+
     if (this.workletNode) {
       this.workletNode.port.postMessage({
         type: 'setParams',
-        params: partial,
+        params: filtered,
       });
     }
   }
@@ -205,9 +279,6 @@ export class AudioEngine {
     this.emitTransport();
   }
 
-  /**
-   * Loads a mono Float32Array (e.g. from Signal Lab) into the playback buffer.
-   */
   public async loadMonoSamples(
     samples: Float32Array,
     sampleRate: number,
@@ -217,6 +288,7 @@ export class AudioEngine {
     const wasPlaying = this.isPlaying;
     this.stopSourceNode();
     this.stopMic();
+    this.resetWorkletState();
 
     this.sourceMode = mode;
     this.sourceLabel = label;
@@ -229,7 +301,6 @@ export class AudioEngine {
       buf.getChannelData(0).set(samples);
       this.audioBuffer = buf;
     } else {
-      // Create lightweight AudioBuffer once context initializes
       this.audioBuffer = null;
     }
 
@@ -239,20 +310,18 @@ export class AudioEngine {
     }
   }
 
-  /**
-   * Decodes a local user audio file (WAV, MP3, FLAC, OGG, M4A) into mono playback buffer.
-   */
   public async loadAudioFile(file: File): Promise<void> {
     try {
       this.errorMessage = null;
       const ctx = await this.ensureAudioContext();
       this.stopSourceNode();
       this.stopMic();
+      this.isPlaying = false;
+      this.resetWorkletState();
 
       const arrayBuffer = await file.arrayBuffer();
       const decoded = await ctx.decodeAudioData(arrayBuffer);
 
-      // Downmix to mono Float32Array for consistent monophonic vocal processing & WAV export
       const length = decoded.length;
       const mono = new Float32Array(length);
       if (decoded.numberOfChannels === 1) {
@@ -282,9 +351,6 @@ export class AudioEngine {
     }
   }
 
-  /**
-   * Starts playback of the current file or Signal Lab buffer.
-   */
   public async play(): Promise<void> {
     try {
       this.errorMessage = null;
@@ -305,6 +371,8 @@ export class AudioEngine {
       if (this.pauseOffsetSec >= this.audioBuffer.duration) {
         this.pauseOffsetSec = 0;
       }
+
+      this.resetWorkletState();
 
       const src = ctx.createBufferSource();
       src.buffer = this.audioBuffer;
@@ -350,9 +418,7 @@ export class AudioEngine {
     this.stopMic();
     this.isPlaying = false;
     this.pauseOffsetSec = 0;
-    if (this.workletNode) {
-      this.workletNode.port.postMessage({ type: 'reset' });
-    }
+    this.resetWorkletState();
     this.emitTransport();
   }
 
@@ -360,6 +426,7 @@ export class AudioEngine {
     if (!this.audioBuffer) return;
     const clamped = Math.max(0, Math.min(this.audioBuffer.duration, timeSec));
     this.pauseOffsetSec = clamped;
+    this.resetWorkletState();
     if (this.isPlaying) {
       await this.play();
     } else {
@@ -367,9 +434,6 @@ export class AudioEngine {
     }
   }
 
-  /**
-   * Starts live microphone / audio interface capture routed into VeludoWorklet.
-   */
   public async startMic(): Promise<void> {
     try {
       this.errorMessage = null;
@@ -390,6 +454,7 @@ export class AudioEngine {
         },
       });
 
+      this.resetWorkletState();
       const micSrc = ctx.createMediaStreamSource(stream);
       micSrc.connect(this.workletNode!);
 
@@ -425,14 +490,11 @@ export class AudioEngine {
     }
     if (this.isMicActive) {
       this.isMicActive = false;
+      this.resetWorkletState();
       this.emitTransport();
     }
   }
 
-  /**
-   * Renders the currently loaded buffer offline through the EXACT VeludoEngine DSP core
-   * and triggers a WAV download.
-   */
   public exportProcessedWav(bitDepth: WavBitDepth = 24): {
     elapsedMs: number;
     realtimeFactor: number;
@@ -480,6 +542,12 @@ export class AudioEngine {
     }
   }
 
+  private resetWorkletState(): void {
+    if (this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'reset' });
+    }
+  }
+
   private stopSourceNode(): void {
     if (this.sourceNode) {
       this.sourceNode.onended = null;
@@ -493,44 +561,152 @@ export class AudioEngine {
     }
   }
 
-  private handleDiagnosticsMessage(diag: DiagnosticsSnapshot): void {
-    this.latestDiagnostics = diag;
+  private handlePooledDiagnostics(msg: PooledDiagMessage): void {
+    const sc = new Float64Array(msg.scalarBuffer);
+    const fftSize = sc[2] | 0;
+    const hopSize = sc[3] | 0;
+    const sr = sc[1];
+    const numBins = sc[30] | 0;
+
+    if (
+      this.latestDiagnostics.fftSize !== fftSize ||
+      this.latestDiagnostics.sampleRate !== sr
+    ) {
+      this.latestDiagnostics = createDiagnosticsSnapshot(fftSize || 2048, hopSize || 512, sr || 48000);
+    }
+
+    const d = this.latestDiagnostics;
+    d.frameIndex = sc[0];
+    d.sampleRate = sr;
+    d.fftSize = fftSize;
+    d.hopSize = hopSize;
+    d.f0 = sc[4];
+    // Main-thread informational musical note formatting (zero worklet string allocation!)
+    const note = freqToMusicalNote(d.f0);
+    d.noteLabel = note.label;
+    d.noteCents = note.cents;
+    d.pitchConfidence = sc[5];
+    d.voicingConfidence = sc[6];
+    d.isVoiced = sc[7] > 0.5;
+    d.octaveAmbiguity = sc[8] > 0.5;
+    d.pitchEffectiveMinHz = sc[9];
+    d.pitchEffectiveMaxHz = sc[10];
+    d.pitchSupportedMinHz = sc[11];
+    d.pitchRangeClamped = sc[12] > 0.5;
+    d.pitchNearBoundary = sc[13] > 0.5;
+    d.subHarmonicity = sc[14];
+    d.shf = sc[15];
+    d.energySubHarmonicity = sc[16];
+    d.harmonicEnergy = sc[17];
+    d.subHarmonicEnergy = sc[18];
+    d.residualEnergy = sc[19];
+    d.excitationSlopeDbPerKhz = sc[20];
+    d.transientProbability = sc[21];
+    d.requestedAmount = sc[22];
+    d.effectiveAlpha = sc[23];
+    d.latencySamples = sc[24];
+    d.latencyMs = sr > 0 ? (sc[24] / sr) * 1000.0 : 0;
+    d.frameProcessTimeMs = sc[25];
+    d.cpuLoadRatio = sc[26];
+    const estOver = d.cpuLoadRatio > 0.85;
+    d.estimatedOverload = estOver;
+    d.overload = estOver;
+    d.inputRmsDb = sc[27];
+    d.outputRmsDb = sc[28];
+    d.levelMatchGainDb = sc[29];
+    d.numBins = numBins;
+
+    d.quantumBudgetMs = msg.quantumBudgetMs;
+    d.quantumLastMs = msg.quantumLastMs;
+    d.quantumMaxMs = msg.quantumMaxMs;
+    d.quantumDeadlineExceededCount = msg.quantumDeadlineExceeded;
+    d.quantumTotalCount = msg.quantumCount;
+    this.droppedVisualFrames = msg.droppedVisualFrames;
+
+    // Unpack spectral buffer if present ('full' telemetry mode)
+    if (msg.spectralBuffer) {
+      const sp = new Float32Array(msg.spectralBuffer);
+      const copyBins = Math.min(numBins, d.originalMagDb.length, TELEMETRY_MAX_BINS);
+      const offProc = TELEMETRY_MAX_BINS;
+      const offDelta = TELEMETRY_MAX_BINS * 2;
+      const offMask = TELEMETRY_MAX_BINS * 3;
+      const offHFreq = TELEMETRY_MAX_BINS * 4;
+      const offHDb = offHFreq + MAX_DIAG_PEAKS;
+      const offSFreq = offHDb + MAX_DIAG_PEAKS;
+      const offSDb = offSFreq + MAX_DIAG_PEAKS;
+
+      for (let k = 0; k < copyBins; k++) {
+        d.originalMagDb[k] = sp[k];
+        d.processedMagDb[k] = sp[offProc + k];
+        d.deltaMagDb[k] = sp[offDelta + k];
+        d.spectralMask[k] = sp[offMask + k];
+      }
+
+      const hCnt = Math.min(msg.harmonicPeakCount, MAX_DIAG_PEAKS);
+      const sCnt = Math.min(msg.subHarmonicPeakCount, MAX_DIAG_PEAKS);
+      d.harmonicPeakCount = hCnt;
+      d.subHarmonicPeakCount = sCnt;
+      for (let i = 0; i < hCnt; i++) {
+        d.harmonicPeakFreqs[i] = sp[offHFreq + i];
+        d.harmonicPeakDb[i] = sp[offHDb + i];
+      }
+      for (let i = 0; i < sCnt; i++) {
+        d.subHarmonicPeakFreqs[i] = sp[offSFreq + i];
+        d.subHarmonicPeakDb[i] = sp[offSDb + i];
+      }
+
+      // Push spectrogram slice
+      const maxDisplayHz = Math.min(10000, sr * 0.48);
+      const binWidth = sr / fftSize;
+      const origCol = this.specOrigCols[this.specHead];
+      const procCol = this.specProcCols[this.specHead];
+      const deltaCol = this.specDeltaCols[this.specHead];
+
+      for (let r = 0; r < SPECTROGRAM_BINS; r++) {
+        const freq = (r / (SPECTROGRAM_BINS - 1)) * maxDisplayHz;
+        const bin = Math.min(copyBins - 1, Math.max(0, Math.round(freq / binWidth)));
+        origCol[r] = d.originalMagDb[bin];
+        procCol[r] = d.processedMagDb[bin];
+        deltaCol[r] = d.deltaMagDb[bin];
+      }
+      this.specHead = (this.specHead + 1) % SPECTROGRAM_COLUMNS;
+      if (this.specCount < SPECTROGRAM_COLUMNS) {
+        this.specCount++;
+      }
+    }
+
+    // Return ArrayBuffers immediately back to Worklet pool (zero recurrent allocation!)
+    if (this.workletNode) {
+      const transfers: ArrayBuffer[] = [msg.scalarBuffer];
+      if (msg.spectralBuffer) {
+        transfers.push(msg.spectralBuffer);
+      }
+      this.workletNode.port.postMessage(
+        {
+          type: 'returnBuffers',
+          scalarBuffer: msg.scalarBuffer,
+          spectralBuffer: msg.spectralBuffer ?? undefined,
+        },
+        transfers
+      );
+    }
+
     this.diagnosticsVersion++;
 
     // Push into rolling timeline ring buffer (zero allocation)
     const entry = this.timeline[this.timelineHead];
-    entry.f0 = diag.f0;
-    entry.pitchConfidence = diag.pitchConfidence;
-    entry.voicingConfidence = diag.voicingConfidence;
-    entry.isVoiced = diag.isVoiced;
-    entry.subHarmonicity = diag.subHarmonicity;
-    entry.requestedAmount = diag.requestedAmount;
-    entry.effectiveAlpha = diag.effectiveAlpha;
-    entry.transientProbability = diag.transientProbability;
+    entry.f0 = d.f0;
+    entry.pitchConfidence = d.pitchConfidence;
+    entry.voicingConfidence = d.voicingConfidence;
+    entry.isVoiced = d.isVoiced;
+    entry.subHarmonicity = d.subHarmonicity;
+    entry.requestedAmount = d.requestedAmount;
+    entry.effectiveAlpha = d.effectiveAlpha;
+    entry.transientProbability = d.transientProbability;
 
     this.timelineHead = (this.timelineHead + 1) % TIMELINE_CAPACITY;
     if (this.timelineLength < TIMELINE_CAPACITY) {
       this.timelineLength++;
-    }
-
-    // Push into rolling spectrogram ring buffer (resampled linearly over 0..8 kHz)
-    const maxDisplayHz = Math.min(10000, diag.sampleRate * 0.48);
-    const binWidth = diag.sampleRate / diag.fftSize;
-    const origCol = this.specOrigCols[this.specHead];
-    const procCol = this.specProcCols[this.specHead];
-    const deltaCol = this.specDeltaCols[this.specHead];
-
-    for (let r = 0; r < SPECTROGRAM_BINS; r++) {
-      const freq = (r / (SPECTROGRAM_BINS - 1)) * maxDisplayHz;
-      const bin = Math.min(diag.numBins - 1, Math.max(0, Math.round(freq / binWidth)));
-      origCol[r] = diag.originalMagDb[bin];
-      procCol[r] = diag.processedMagDb[bin];
-      deltaCol[r] = diag.deltaMagDb[bin];
-    }
-
-    this.specHead = (this.specHead + 1) % SPECTROGRAM_COLUMNS;
-    if (this.specCount < SPECTROGRAM_COLUMNS) {
-      this.specCount++;
     }
   }
 }
