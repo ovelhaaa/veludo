@@ -1,0 +1,83 @@
+{
+  "schemaVersion": "2.3.0-experimental",
+  "experimental": true,
+  "milestone": "M2.3",
+  "frozenM11GoldenUntouched": true,
+  "historicalM22Untouched": true,
+  "generatorVersion": "VELUDO-M2.3",
+  "fixtureCount": 8,
+  "fixtures": [
+    {
+      "fixtureId": "01_c2_rapid_octave_shifts",
+      "file": "01_c2_rapid_octave_shifts.json",
+      "algorithm": "C2",
+      "inputSha256": "616aabb3248e6e2b65ac8b40713eb7812e34e6409062b9a9cc017c2ca3bd286a",
+      "outputSha256": "b95d438af4b84ac40ae7b34fa616bde0f505bb4b3aa976797ecb2c78f5d77e9e",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "02_c2_glissando_up_down",
+      "file": "02_c2_glissando_up_down.json",
+      "algorithm": "C2",
+      "inputSha256": "2df2ac77f0efa3c18d4576e7df92fdc85141ef19d684d97af43bf2c3f436548f",
+      "outputSha256": "be0b068737317682a89e8c36ee0cbd2dc6138e90be43d431e0a809258e35624a",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "03_c2_low_register_65hz",
+      "file": "03_c2_low_register_65hz.json",
+      "algorithm": "C2",
+      "inputSha256": "ce2d6f3e43577cce8127f0529a3f050bae0b586ab0a17ee5d4b834f511811b09",
+      "outputSha256": "deb464890730c11b2d6b714f7695e901eef8a4b4290e7257c1ab34d9b52fbf91",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "04_c2_abrupt_onset",
+      "file": "04_c2_abrupt_onset.json",
+      "algorithm": "C2",
+      "inputSha256": "8546b93dd8bee4fe2d704ea5904d564c01c922b4504bdcf3c44d8200c0f5b882",
+      "outputSha256": "b925f34b2bd2d5309ec188fab254dd53f37935aebfc7001d2a7666d6da387746",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "05_c2_clean_variable_vibrato",
+      "file": "05_c2_clean_variable_vibrato.json",
+      "algorithm": "C2",
+      "inputSha256": "6c70ffd33f080cc9ae15b12b086fd78f53093fa10cc5c557bd9f437cfe02fa78",
+      "outputSha256": "4384b2cb77f9fcf34e5b846cdfb21e5c3240ae879cf1e6de40d42a722a2fc757",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "06_bc_mixed_periodic_aperiodic",
+      "file": "06_bc_mixed_periodic_aperiodic.json",
+      "algorithm": "BC",
+      "inputSha256": "125eeb66ab92e33481bda1d2463b568c7499938fba12a91238a2097fe2110506",
+      "outputSha256": "2607c64dc88cc9e718e637417b2718c6bf585f6b5352f683a933833f4426f44d",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "07_bc_clean_modulated_breath",
+      "file": "07_bc_clean_modulated_breath.json",
+      "algorithm": "BC",
+      "inputSha256": "4e782ce7c3df3debc31b91c7d61a16e8a1ab23b31b5ff5e6d31d4b16fa59e101",
+      "outputSha256": "72e0c6f3700a8cf57d6cea87294e1d24b4e4418df3909e254d85807d4a6285dc",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    },
+    {
+      "fixtureId": "08_bc_voiced_unvoiced_phrase",
+      "file": "08_bc_voiced_unvoiced_phrase.json",
+      "algorithm": "BC",
+      "inputSha256": "928141845e58db86001bdd50ca4f960b858eb833c458098e546156c152b8df5b",
+      "outputSha256": "a89cd2bbba1fd106a4197308cfb7ff0e79dcb383d0b5fc48c1b9f6ba0448ca6c",
+      "sampleRate": 48000,
+      "fftSize": 2048
+    }
+  ]
+}

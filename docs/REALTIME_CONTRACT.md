@@ -1,4 +1,4 @@
-# VELUDO — Real-Time Execution Contract (M2.2)
+# VELUDO — Real-Time Execution Contract (M2.3)
 
 This document defines the real-time audio safety contract for `src/dsp/` and `src/audio/VeludoWorklet.ts`, summarizes the static hot-path allocation audit, and honestly states the boundaries of JavaScript / Web Audio `AudioWorklet` execution relative to native C++.
 
@@ -6,9 +6,9 @@ This document defines the real-time audio safety contract for `src/dsp/` and `sr
 
 ## 1. Honest Scope of Real-Time Guarantees in JavaScript
 
-- **What VELUDO M2.2 guarantees:**
-  - The entire pure-TypeScript DSP core (`src/dsp/`), including both M2.1 optimized backends (`YinDifferenceFFT` and `NoiseFloorOptimized`) and all 7 M2.2 Mode C modules, performs **zero heap allocations** inside `VeludoEngine.processBlock()` and `SweetnessProcessor.processFrame()` during steady-state streaming.
-  - `VeludoWorklet` pre-allocates a 2-slot transferable `ArrayBuffer` pool (`telemetrySchema.json` v2.2.0) for diagnostics and drops stale visual frames if the main thread has not yet returned a buffer, eliminating per-frame `Float32Array` allocations.
+- **What VELUDO M2.3 guarantees:**
+  - The entire pure-TypeScript DSP core (`src/dsp/`), including both M2.1 optimized backends (`YinDifferenceFFT`, `NoiseFloorOptimized`), all M2.2 Mode C modules, and all M2.3 modules (`SpectralResolvability`, `ModeC2Mask`, `HybridBCMask`), performs **zero heap allocations** inside `VeludoEngine.processBlock()` and `SweetnessProcessor.processFrame()` during steady-state streaming.
+  - `VeludoWorklet` pre-allocates a 2-slot transferable `ArrayBuffer` pool (`telemetrySchema.json` v2.3.0, 55 scalar fields) for diagnostics and drops stale visual frames if the main thread has not yet returned a buffer, eliminating per-frame `Float32Array` allocations.
   - Structural parameters (`fftSize`, `windowType`, `pitchBackend`, `noiseFloorBackend`) are locked while transport/microphone streaming is active (`structuralLock = true`), preventing mid-stream buffer reallocation or latency glitches.
 - **What JavaScript / AudioWorklet CANNOT guarantee:**
   - Unlike a native C++ VST3/AU audio callback with lock-free OS-scheduled real-time threads, V8 inside an `AudioWorkletGlobalScope` remains subject to JIT compilation/deoptimization pauses, browser IPC message envelope allocations (`postMessage`), and host garbage collection.
@@ -39,7 +39,10 @@ Audited call graph for `VeludoWorklet.process()` -> `VeludoEngine.processBlock()
 | `RoughnessEvidence.evaluate()` (Mode C) | **0** | Pre-allocated per-peak evidence arrays (`evLattice`, `evTonal`, `evPersistence`, `evHarmonicSep`, `evModDiscrim`, `evCombined`, `approved`). |
 | `LocalAttenuationKernel.apply()` (Mode C) | **0** | Operates in-place on pre-allocated `rawMask` (`Float32Array(numBins)`). |
 | `MaskTemporalSmoother.smooth()` (Mode C) | **0** | Operates in-place on pre-allocated `mask` (`Float32Array(numBins)`). |
-| `SelectiveSpectralMask.compute()` (Mode C) | **0** | Pre-allocated `rawMask`, `mask`, `harmShield`; skipped completely (`0.000 ms`) in Mode A/B. |
+| `SelectiveSpectralMask.compute()` (Mode C) | **0** | Pre-allocated `rawMask`, `mask`, `harmShield`; skipped completely (`0.000 ms`) in Mode A/B/C2/BC. |
+| `SpectralResolvability.evaluate()` (M2.3) | **0** | Pure scalar bin-spacing index (`0.0002 ms/frame`); never triggers automatic FFT switches. |
+| `ModeC2Mask.compute()` (Mode C2 / BC) | **0** | Pre-allocated `mask`, `harmProt`, `targetMask`, `notchAgeFrames`, 64-slot fixed hysteresis arrays (`0.0399 ms/frame`). |
+| `HybridBCMask.compute()` (Mode BC) | **0** | Dedicated pre-allocated `isolatedMaskB`, `mask`, `blendWeights` (`0.0258 ms/frame`); skipped completely outside `'BC'`. |
 | `HarmonicRenderer.render()` (Mode A) | **0** | Pre-allocated `harmRe`, `harmIm`, `WindowSpectrumLUT`. |
 | `ResidualPreserver.apply()` | **0** | Pre-allocated `diffuseRatio`. |
 | `SpectralMask.compute()` (Mode B) | **0** | Pre-allocated `mask`, `harmProtection`, `rawMask`, `specSmoothed`. |
@@ -57,30 +60,27 @@ To keep visual diagnostics decoupled from audio rendering:
 1. **Worklet Pool Initialization:** `VeludoWorklet` owns 2 reusable `Float64Array` scalar buffers and 2 reusable packed `Float32Array` spectral buffers (re-initialized only on `rebuildPool` when `numBins` changes while stopped).
 2. **Throttled Emission:** `emitDiagnostics()` runs at most at `telemetryHz` (default `30 Hz`, configurable `1–60 Hz`).
    - `telemetryMode === 'off'`: skips emission completely (0 IPC messages, 0 diagnostics copy).
-   - `telemetryMode === 'scalar'`: transfers only `scalarBuffer` (45 `Float64` values = 360 bytes, schema v2.2.0 in `telemetrySchema.json`, including Mode C summary diagnostics and encoded `timingSource`).
-   - `telemetryMode === 'full'`: transfers `scalarBuffer` + single packed `spectralBuffer` (`9060` `Float32` slots max at FFT 4096) containing `originalMagDb`, `processedMagDb`, `deltaMagDb`, `spectralMask`, peak tables, and Mode C per-peak evidence/approval arrays.
-   - `VeludoWorklet.process()` measures total quantum time across both DSP and `emitPooledDiagnostics()` strictly when a monotonic high-resolution clock (`performance.now`) is present (`timingSource: 'high-res'`), never falling back to `Date.now()`.
+- `telemetryMode === 'scalar'`: transfers only `scalarBuffer` (55 `Float64` values = 440 bytes, schema v2.3.0 in `telemetrySchema.json`, including Mode C2 harmonic collision metrics, `SpectralResolvability`, and `HybridBC` blend weight).
+- `telemetryMode === 'full'`: transfers `scalarBuffer` + single packed `spectralBuffer` (`9060` `Float32` slots max at FFT 4096) containing `originalMagDb`, `processedMagDb`, `deltaMagDb`, `spectralMask`, peak tables, and Mode C/C2/BC per-peak evidence/approval arrays.
+- `VeludoWorklet.process()` measures total quantum time across both DSP and `emitPooledDiagnostics()` strictly when a monotonic high-resolution clock (`performance.now`) is present (`timingSource: 'high-res'`), never falling back to `Date.now()`.
 3. **Stale-Frame Dropping:** If the main thread has not returned a pooled buffer (`availableCount === 0`), the worklet silently skips emission rather than allocating a new buffer, incrementing `droppedVisualFrames`.
-4. **Main-Thread Return Handshake:** `AudioEngine.ts` unpacks the transferred buffers via `TELEMETRY_SCHEMA` offsets into its local ring buffers, computes `freqToMusicalNote(f0)` on the main thread, and immediately posts `{ type: 'returnBuffers', scalarBuffer, spectralBuffer }` transferring ownership back to the worklet. Explicit `{ type: 'sync', seq }` / `{ type: 'syncAck', seq }` messages synchronize parameter/telemetry verification.
-5. **Audio Invariance Guarantee:** Verified bit-identical Float32 output across `'full'`, `'scalar'`, and `'off'` for Modes A, B, and C in `src/tests/hardening.test.ts`, `src/tests/backend-matrix.test.ts`, and `src/tests/mode-c.test.ts`.
+4. **Main-Thread Return Handshake:** `AudioEngine.ts` unpacks the transferred buffers via `TELEMETRY_SCHEMA` offsets into its local ring buffers, computes `freqToMusicalNote(f0)` on the main thread, and immediately posts `{ type: 'returnBuffers', scalarBuffer, spectralBuffer }` transferring ownership back to the worklet.
+5. **Audio Invariance Guarantee:** Verified bit-identical Float32 output across `'full'`, `'scalar'`, and `'off'` for Modes A, B, C, C2, and BC in `src/tests/hardening.test.ts`, `src/tests/backend-matrix.test.ts`, `src/tests/mode-c.test.ts`, and `src/tests/m2-3.test.ts`.
 
 ---
 
-## 4. Quantum Budget & FFT Size Real-Time Policy (M2.2 Measured, `O/O` Default)
+## 4. Quantum Budget & 300-Second Sustained Soak Summary (M2.3 Measured, `O/O` Default)
 
-Web Audio processes audio in fixed **128-sample render quanta** (`2.667 ms` at 48 kHz; `2.902 ms` at 44.1 kHz; `1.333 ms` at 96 kHz). Because `STFT` executes an entire analysis/synthesis frame synchronously on every hop boundary (`N/4` samples):
-
-| FFT Size | Hop Size | Hop Cadence (128-q) | Mode B `O/O` Mean (48 kHz) | Mode C `O/O` Mean (48 kHz) | Mode C 128-q P95 (48 kHz, `scalar` / `full`) | Real-Time Suitability (M2.2) |
-|---:|---:|---|---:|---:|---:|---|
-| `1024` | `256` | Every 2nd quantum | `0.213 ms` | `~0.26 ms` | `< 0.70 ms` | **Recommended for low-latency live monitoring** (`21.3 ms` latency). Low bass clamped at ~75.7 Hz. |
-| `2048` | `512` | Every 4th quantum | `0.417 ms` | **`0.512 ms`** (`+0.095 ms`, `15.8× RT`) | **`0.658 ms` (`0/750`)** / `0.720 ms` (`1/750`) | **Recommended default** (`42.7 ms` latency). Mode C adds `< 0.10 ms` (half the `0.20 ms` M2.2 budget); Stage 2 Chromium verified. |
-| `4096` | `1024` | Every 8th quantum | `0.929 ms` | **`1.037 ms`** (`+0.108 ms`, `15.0× RT`) | `1.208 ms` (`1/750`) / **`1.325 ms` (`0/750`)** | **Viable in soft real-time at 44.1 / 48 kHz** (`85.3 ms` latency; `0%` exceedances at 256/512 block sizes; Stage 2 Chromium Mode C verified). |
+At 48 kHz / FFT 2048 (`128`-sample render quantum = `2.667 ms` budget):
+- **Mode C2**: Mean frame `0.573 ms` (`14.4× RT`, `Δ(C2 - C) = +0.090 ms < 0.20 ms`), `0/562 (0.00%)` exceedances on short streaming, and across **300 continuous seconds (112,500 quanta)** sustained `early/mid/late P95 = 0.675 / 0.632 / 0.615 ms` (`17.11× RT`, `0.0284%` V8 spikes, `0` NaN).
+- **Hybrid BC**: Mean frame `0.570 ms` (`14.7× RT`, `Δ(BC - C) = +0.087 ms < 0.20 ms`), `0/562 (0.00%)` exceedances on short streaming, and across **300 continuous seconds (112,500 quanta)** sustained `early/mid/late P95 = 0.655 / 0.648 / 0.684 ms` (`16.60× RT`, `0.0284%` V8 spikes, `0` NaN).
+- **FFT 4096 @ 48 kHz**: Viable for low-register bass vocals (`< 130 Hz`, `85.3 ms` latency): Mode C2 `0.872 ms` (`17.9× RT`), Hybrid BC `0.941 ms` (`16.9× RT`, `0/562` exceedances in `full`/`scalar`/`off`).
 
 ---
 
 ## 5. Structural Reconfiguration Policy
 
-Per M1.1 Section 9, M2.1 Section 11, and M2.2, **conservative structural locking** is enforced:
+Per M1.1 Section 9, M2.1 Section 11, M2.2, and M2.3, **conservative structural locking** is enforced:
 - While playback or live microphone monitoring is active (`AudioEngine.isTransportActive === true`), `VeludoEngine.setStructuralLock(true)` prevents changes to `fftSize`, `windowType`, `pitchBackend`, and `noiseFloorBackend`.
-- Continuous parameters (`amount`, `adaptive`, `sensitivity`, `residualPreserve`, `transientPreserve`, `algorithm`, `selectivity`, `persistence`, `vibratoProtect`, `latticeConfidence`, `maxAttenuationDb`, `mix`, `outputGainDb`, `bypass`, `deltaListen`, `levelMatch`, `bandLowHz`, `bandHighHz`, `minPitchHz`, `maxPitchHz`) remain freely adjustable in real time with zero reallocations.
+- Continuous parameters (including M2.3 `resolvabilityGuard` and `hybridMixCap`) remain freely adjustable in real time with zero reallocations.
 - Stopping transport unlocks structural parameters, allowing clean pipeline rebuilds and sample-accurate `FixedDelayLine` re-alignment.

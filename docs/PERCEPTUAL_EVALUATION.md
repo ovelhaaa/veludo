@@ -57,3 +57,16 @@ To thoroughly evaluate Mode A vs Mode B vs Mode C before M2.3 decisions, run bli
 When comparing algorithms perceptually:
 - Match perceived roughness reduction (or use the matched-attenuation `amount` calibration from `scripts/benchmark.ts`), enable **RMS Level Match**, and audition both normal playback and **Delta Listen** before rating.
 - Record at least 3 independent blind trials per vocal category before drawing conclusions about default algorithm selection.
+
+---
+
+## 5. M2.3 Upgrade — Blind Listening Lab V2 & Local Vocal Corpus
+
+In **M2.3**, `BlindListeningLab` was upgraded to **Blind Listening Lab V2** (`src/audio/BlindListeningController.ts`, `src/audio/VocalCorpusCatalog.ts`) to eliminate M2.2 methodological flaws:
+- Synchronized 18 ms equal-power crossfade switching preserving exact playback position (`SynchronizedAuditionTransport`, single active voice).
+- Interactive waveform region selection with up to `0.40 s` pre-roll DSP warm-up prior to `regionStartSec`.
+- Strict separation of **DSP Delta** (`wetRaw - dry`, verified `< 1e-6` reconstruction error) from **Audition Delta** (`wetLevelMatched - dry`).
+- Deeply frozen render snapshots (`Object.freeze`) and automatic invalidation on parameter/source changes.
+- Explicit `null` (`N/A`) missing-rating preservation in JSON & CSV exports (no default `3` midpoint bias), 5-candidate trio selection (`A / B / C / C2 / BC`), and local 12-category real-voice corpus manifest validation + non-fabricating session aggregation.
+
+See [`PERCEPTUAL_VALIDATION_V2.md`](./PERCEPTUAL_VALIDATION_V2.md) and [`REAL_VOCAL_CORPUS.md`](./REAL_VOCAL_CORPUS.md) for the complete M2.3 specification.

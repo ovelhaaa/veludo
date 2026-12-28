@@ -360,11 +360,29 @@ async function run() {
           'full',
           40
         );
+        const modeC2ActiveRes = await runOfflineCase(
+          { algorithm: 'C2', amount: 100, adaptive: 0, fftSize: 2048 },
+          'full',
+          40
+        );
+        const modeBCActiveRes = await runOfflineCase(
+          { algorithm: 'BC', amount: 100, adaptive: 0, fftSize: 2048 },
+          'full',
+          40
+        );
 
         const paramChangeDeltaRms = computeRmsDiff(neutralRes.samples, activeRes.samples);
         const modeCParamChangeDeltaRms = computeRmsDiff(
           modeCNeutralRes.samples,
           modeCActiveRes.samples
+        );
+        const modeC2ParamChangeDeltaRms = computeRmsDiff(
+          modeCNeutralRes.samples,
+          modeC2ActiveRes.samples
+        );
+        const modeBCParamChangeDeltaRms = computeRmsDiff(
+          modeCNeutralRes.samples,
+          modeBCActiveRes.samples
         );
 
         // Stage 2: Hardened Real AudioContext streaming check (Section 5.4)
@@ -517,6 +535,8 @@ async function run() {
         const rtBScalar2048 = await runRealtimeStreamingCheck('B', 'scalar', 2048);
         const rtBOff2048 = await runRealtimeStreamingCheck('B', 'off', 2048);
         const rtCFull2048 = await runRealtimeStreamingCheck('C', 'full', 2048);
+        const rtC2Full2048 = await runRealtimeStreamingCheck('C2', 'full', 2048);
+        const rtBCFull2048 = await runRealtimeStreamingCheck('BC', 'full', 2048);
         const rtCFull4096 = await runRealtimeStreamingCheck('C', 'full', 4096);
 
         return {
@@ -527,14 +547,20 @@ async function run() {
             off: { ...offRes, samples: undefined },
             modeCNeutral: { ...modeCNeutralRes, samples: undefined },
             modeCActive: { ...modeCActiveRes, samples: undefined },
+            modeC2Active: { ...modeC2ActiveRes, samples: undefined },
+            modeBCActive: { ...modeBCActiveRes, samples: undefined },
             paramChangeDeltaRms,
             modeCParamChangeDeltaRms,
+            modeC2ParamChangeDeltaRms,
+            modeBCParamChangeDeltaRms,
           },
           realtimeStreaming: {
             rtBFull2048,
             rtBScalar2048,
             rtBOff2048,
             rtCFull2048,
+            rtC2Full2048,
+            rtBCFull2048,
             rtCFull4096,
           },
         };
@@ -554,8 +580,12 @@ async function run() {
       off,
       modeCNeutral,
       modeCActive,
+      modeC2Active,
+      modeBCActive,
       paramChangeDeltaRms,
       modeCParamChangeDeltaRms,
+      modeC2ParamChangeDeltaRms,
+      modeBCParamChangeDeltaRms,
     } = result.offline;
 
     for (const [label, r] of [
@@ -565,6 +595,8 @@ async function run() {
       ['off', off],
       ['modeCNeutral', modeCNeutral],
       ['modeCActive', modeCActive],
+      ['modeC2Active', modeC2Active],
+      ['modeBCActive', modeBCActive],
     ]) {
       if (r.processorErrors > 0) {
         throw new Error(`[${label}] AudioWorklet processor errors: ${r.processorErrors}`);
@@ -602,9 +634,14 @@ async function run() {
     if (modeCActive.appliedAlgorithm !== 'C') {
       throw new Error(`Expected Mode C algorithm in syncAck, got ${modeCActive.appliedAlgorithm}`);
     }
-    if (modeCParamChangeDeltaRms < 0.005) {
+    if (modeC2Active.appliedAlgorithm !== 'C2' || modeBCActive.appliedAlgorithm !== 'BC') {
       throw new Error(
-        `No measurable audio delta after Mode C parameter change (amount 0 -> 100): RMS=${modeCParamChangeDeltaRms}`
+        `Expected C2/BC algorithms in syncAck, got C2=${modeC2Active.appliedAlgorithm}, BC=${modeBCActive.appliedAlgorithm}`
+      );
+    }
+    if (modeCParamChangeDeltaRms < 0.005 || modeC2ParamChangeDeltaRms < 0.005 || modeBCParamChangeDeltaRms < 0.005) {
+      throw new Error(
+        `No measurable audio delta after selective parameter change: C=${modeCParamChangeDeltaRms}, C2=${modeC2ParamChangeDeltaRms}, BC=${modeBCParamChangeDeltaRms}`
       );
     }
     if (modeCActive.maxModeCF03Conf < 0.3 || modeCActive.maxModeCApprovedCount < 1) {
@@ -613,9 +650,14 @@ async function run() {
       );
     }
 
-    if (active.buffersReturnedCount < 1 || modeCActive.buffersReturnedCount < 1) {
+    if (
+      active.buffersReturnedCount < 1 ||
+      modeCActive.buffersReturnedCount < 1 ||
+      modeC2Active.buffersReturnedCount < 1 ||
+      modeBCActive.buffersReturnedCount < 1
+    ) {
       throw new Error(
-        `Transferable telemetry buffers were not returned/reused: modeB=${active.buffersReturnedCount}, modeC=${modeCActive.buffersReturnedCount}`
+        `Transferable telemetry buffers were not returned/reused: B=${active.buffersReturnedCount}, C=${modeCActive.buffersReturnedCount}, C2=${modeC2Active.buffersReturnedCount}, BC=${modeBCActive.buffersReturnedCount}`
       );
     }
 

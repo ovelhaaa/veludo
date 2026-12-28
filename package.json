@@ -14,8 +14,10 @@
     "benchmark": "tsx scripts/benchmark.ts",
     "benchmark:quick": "tsx scripts/benchmark.ts --quick",
     "benchmark:full": "tsx scripts/benchmark.ts --full",
+    "benchmark:m23": "tsx scripts/benchmark.ts --m23",
     "smoke:worklet": "node scripts/worklet-smoke.mjs",
-    "generate:fixtures": "tsx scripts/generate-golden.ts"
+    "generate:fixtures": "tsx scripts/generate-golden.ts",
+    "generate:m23-fixtures": "tsx scripts/generate-mode-c2-bc-fixtures.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

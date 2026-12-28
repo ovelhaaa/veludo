@@ -1,4 +1,4 @@
-# VELUDO — Validation, Benchmarks & Known Limitations (M1 – M2.2)
+# VELUDO — Validation, Benchmarks & Known Limitations (M1 – M2.3)
 
 All results reported below were directly executed and measured via `npm test` (Vitest), `npm run benchmark:full`, and `npm run smoke:worklet` (Headless Chromium) against the exact `VeludoEngine` code shipped in each milestone. No numbers are estimated or mocked.
 
@@ -95,7 +95,15 @@ Measured via `npm run benchmark:full` (`benchmarks/m2_2_results.json`, 48 kHz / 
 | Clean Breathy Voice (`amt=65, adapt=75`) | Err `-48.32 dBFS` · `73.1%` bins | Err `-45.25 dBFS` · `89.6%` bins | **Err `-62.88 dBFS` · `7.8%` bins** | Mode C is `+17.6 dB` cleaner |
 | Default Settings on `f0/3` + 35c vib + breath | Atten `2.83 dB` · SDR `9.18` | Atten `4.28 dB` · SDR `10.57` | **Atten `6.97 dB` · SDR `12.91` · `39.5%` bins** | Strongest default balance on moderate vibrato roughness |
 
-Full milestone reports and derivations are documented in [`M1_1_RESULTS.md`](./M1_1_RESULTS.md), [`M2_1_RESULTS.md`](./M2_1_RESULTS.md), [`M2_2_RESULTS.md`](./M2_2_RESULTS.md), [`MODE_C_ALGORITHM.md`](./MODE_C_ALGORITHM.md), [`ROUGHNESS_EVIDENCE.md`](./ROUGHNESS_EVIDENCE.md), [`PERCEPTUAL_EVALUATION.md`](./PERCEPTUAL_EVALUATION.md), [`YIN_FFT_DERIVATION.md`](./YIN_FFT_DERIVATION.md), [`NOISE_FLOOR_OPTIMIZATION.md`](./NOISE_FLOOR_OPTIMIZATION.md), and [`GOLDEN_FIXTURES.md`](./GOLDEN_FIXTURES.md).
+Full milestone reports and derivations are documented in [`M1_1_RESULTS.md`](./M1_1_RESULTS.md), [`M2_1_RESULTS.md`](./M2_1_RESULTS.md), [`M2_2_RESULTS.md`](./M2_2_RESULTS.md), [`M2_3_RESULTS.md`](./M2_3_RESULTS.md), [`DYNAMIC_HARMONIC_PROTECTION.md`](./DYNAMIC_HARMONIC_PROTECTION.md), [`LOW_REGISTER_LIMITATIONS.md`](./LOW_REGISTER_LIMITATIONS.md), [`HYBRID_BC_EVALUATION.md`](./HYBRID_BC_EVALUATION.md), [`PERCEPTUAL_VALIDATION_V2.md`](./PERCEPTUAL_VALIDATION_V2.md), [`CPP_PORTABILITY_SPEC.md`](./CPP_PORTABILITY_SPEC.md), and [`DSP_FREEZE_CRITERIA.md`](./DSP_FREEZE_CRITERIA.md).
+
+### 2.6 M2.3 Verification Summary (9 Suites / 79 Tests, 300s Soak & 5-Algorithm Benchmark)
+
+- **Automated Test Suites**: `src/tests/m2-3.test.ts` adds 12 comprehensive test blocks covering all 26 mandatory M2.3 verification areas (bringing total coverage to **9 files / 79 tests — 100% PASS**), including SHA-256 verification of all 8 untouched M1.1 golden fixtures, all 7 untouched M2.2 fixtures, and all 8 new experimental M2.3 C2/BC fixtures (`fixtures/experimental/m2_3/`).
+- **Dynamic Pitch-Jump Protection**: On `200 Hz (f0/2) -> 300 Hz`, Mode C2 reduces peak newly-arrived harmonic dip from `3.82 dB` (Mode B) and `1.52 dB` (Mode C) down to **`0.04 dB`** and recovers in **1 hop (10.7 ms)** vs 3 hops (32.0 ms) for C and 8 hops (85.3 ms) for B.
+- **Overhead Budget**: At 48 kHz / FFT 2048 (`O/O`), `Δ(C2 - C) = +0.0899 ms/frame` (`14.4× RT`) and `Δ(BC - C) = +0.0871 ms/frame` (`14.7× RT`), both well below the `< 0.20 ms` M2.3 budget.
+- **300-Second Sustained Streaming Soak (`48 kHz`, `Q=128`, `FFT 2048`, `112,500 quanta`)**: Mode B (`19.65× RT`), Mode C2 (`17.11× RT`), and Hybrid BC (`16.60× RT`) completed 5 continuous minutes with zero progressive P95 drift and `0` non-finite samples across 43.2 million total processed samples.
+- **Multivariate Least-Squares Stem Audit**: 3×3 Gram matrix projection confirmed `maxStemCrossCorr < 0.020` and mix reconstruction error `< -100 dBFS` across all synthetic composite benchmarks.
 
 ---
 

@@ -11,7 +11,7 @@ import { Activity, Play } from 'lucide-react';
 import { renderOffline } from '../../audio/OfflineRenderer';
 import { FFT } from '../../dsp/core/FFT';
 import { createHannWindow } from '../../dsp/core/WindowFunctions';
-import { VeludoParameters } from '../../dsp/engine/Parameters';
+import { SweetnessAlgorithm, VeludoParameters } from '../../dsp/engine/Parameters';
 import { VeludoEngine } from '../../dsp/engine/VeludoEngine';
 import {
   generateSignal,
@@ -30,7 +30,7 @@ interface SignalLabPanelProps {
 }
 
 interface BenchmarkMetrics {
-  mode: 'A' | 'B' | 'C';
+  mode: SweetnessAlgorithm;
   measuredF0Hz: number;
   pitchErrorCents: number;
   harmonicDeltaDb: number;
@@ -73,7 +73,14 @@ function measureBandPowerDb(
 function runObjectiveComparison(
   cfg: SignalLabConfig,
   baseParams: VeludoParameters
-): { modeA: BenchmarkMetrics; modeB: BenchmarkMetrics; modeC: BenchmarkMetrics; neutralRmsDb: number } {
+): {
+  modeA: BenchmarkMetrics;
+  modeB: BenchmarkMetrics;
+  modeC: BenchmarkMetrics;
+  modeC2: BenchmarkMetrics;
+  modeBC: BenchmarkMetrics;
+  neutralRmsDb: number;
+} {
   const gen = generateSignal({ ...cfg, durationSec: 1.5 });
   const sr = gen.sampleRate;
   const f0 = cfg.f0;
@@ -119,7 +126,7 @@ function runObjectiveComparison(
   const neutralRms = count > 0 ? Math.sqrt(errSq / count) : 0;
   const neutralRmsDb = neutralRms > 1e-12 ? 20 * Math.log10(neutralRms) : -140;
 
-  const evalMode = (mode: 'A' | 'B' | 'C'): BenchmarkMetrics => {
+  const evalMode = (mode: SweetnessAlgorithm): BenchmarkMetrics => {
     const testParams: VeludoParameters = {
       ...baseParams,
       algorithm: mode,
@@ -183,6 +190,8 @@ function runObjectiveComparison(
     modeA: evalMode('A'),
     modeB: evalMode('B'),
     modeC: evalMode('C'),
+    modeC2: evalMode('C2'),
+    modeBC: evalMode('BC'),
     neutralRmsDb,
   };
 }
@@ -197,6 +206,8 @@ export const SignalLabPanel: React.FC<SignalLabPanelProps> = ({
     modeA: BenchmarkMetrics;
     modeB: BenchmarkMetrics;
     modeC: BenchmarkMetrics;
+    modeC2: BenchmarkMetrics;
+    modeBC: BenchmarkMetrics;
     neutralRmsDb: number;
   } | null>(null);
 
@@ -368,7 +379,7 @@ export const SignalLabPanel: React.FC<SignalLabPanelProps> = ({
               className="inline-flex items-center gap-2 px-3.5 py-2 text-[11.5px] font-semibold bg-[#242629] text-[#F2F1ED] border border-[#191B1E] rounded-[2px] hover:bg-[#32353A] transition-colors whitespace-nowrap"
             >
               <Activity className="w-3.5 h-3.5" />
-              Run Offline A vs B vs C Bench
+              Run Offline A/B/C/C2/BC Bench
             </button>
           </div>
         </div>
@@ -387,82 +398,75 @@ export const SignalLabPanel: React.FC<SignalLabPanelProps> = ({
 
           {!bench ? (
             <div className="p-4 text-[11.5px] text-[#9EA2A8]">
-              Click <span className="text-[#F2F1ED] font-medium">Run Offline A vs B vs C Bench</span>{' '}
+              Click <span className="text-[#F2F1ED] font-medium">Run Offline A/B/C/C2/BC Bench</span>{' '}
               to compare pitch accuracy, primary harmonic alteration (dB), sub-harmonic attenuation
-              (dB), affected spectral bins (%), and throughput across Modes A, B, and C.
+              (dB), affected spectral bins (%), and throughput across all five algorithms.
             </div>
           ) : (
             <div className="p-4 flex flex-col gap-3">
               <div className="overflow-x-auto">
-                <table className="w-full text-left font-mono tabular-nums text-[11px] border-collapse">
+                <table className="w-full text-left font-mono tabular-nums text-[10.5px] border-collapse">
                   <thead>
                     <tr className="border-b border-[#34383F] text-[#9EA2A8]">
-                      <th className="py-1.5 pr-3 font-medium">Metric</th>
-                      <th className="py-1.5 px-2 font-medium">Mode A (Ref)</th>
-                      <th className="py-1.5 px-2 font-medium">Mode B (Mask)</th>
-                      <th className="py-1.5 px-2 font-medium text-[#22C55E]">Mode C (Sel)</th>
+                      <th className="py-1.5 pr-2 font-medium">Metric</th>
+                      <th className="py-1.5 px-1.5 font-medium">A (Ref)</th>
+                      <th className="py-1.5 px-1.5 font-medium">B (Mask)</th>
+                      <th className="py-1.5 px-1.5 font-medium text-[#22C55E]">C (Sel)</th>
+                      <th className="py-1.5 px-1.5 font-medium text-[#38BDF8]">C2 (Dyn)</th>
+                      <th className="py-1.5 px-1.5 font-medium text-[#F97316]">BC (Hyb)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#2E3238]">
-                    <tr>
-                      <td className="py-1.5 pr-3 text-[#B5B9BF]">Measured F0 / Error</td>
-                      <td className="py-1.5 px-2">
-                        {bench.modeA.measuredF0Hz > 0
-                          ? `${bench.modeA.measuredF0Hz.toFixed(1)} Hz (${bench.modeA.pitchErrorCents >= 0 ? '+' : ''}${bench.modeA.pitchErrorCents.toFixed(1)}c)`
-                          : 'Unvoiced'}
-                      </td>
-                      <td className="py-1.5 px-2">
-                        {bench.modeB.measuredF0Hz > 0
-                          ? `${bench.modeB.measuredF0Hz.toFixed(1)} Hz (${bench.modeB.pitchErrorCents >= 0 ? '+' : ''}${bench.modeB.pitchErrorCents.toFixed(1)}c)`
-                          : 'Unvoiced'}
-                      </td>
-                      <td className="py-1.5 px-2">
-                        {bench.modeC.measuredF0Hz > 0
-                          ? `${bench.modeC.measuredF0Hz.toFixed(1)} Hz (${bench.modeC.pitchErrorCents >= 0 ? '+' : ''}${bench.modeC.pitchErrorCents.toFixed(1)}c)`
-                          : 'Unvoiced'}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-1.5 pr-3 text-[#B5B9BF]">Sub-Harmonic Attenuation</td>
-                      <td className="py-1.5 px-2 text-[#D9531E] font-semibold">
-                        {bench.modeA.subHarmonicAttenDb.toFixed(2)} dB
-                      </td>
-                      <td className="py-1.5 px-2 text-[#38BDF8] font-semibold">
-                        {bench.modeB.subHarmonicAttenDb.toFixed(2)} dB
-                      </td>
-                      <td className="py-1.5 px-2 text-[#22C55E] font-semibold">
-                        {bench.modeC.subHarmonicAttenDb.toFixed(2)} dB
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-1.5 pr-3 text-[#B5B9BF]">Primary Harmonic Delta</td>
-                      <td className="py-1.5 px-2">
-                        {bench.modeA.harmonicDeltaDb >= 0 ? '+' : ''}
-                        {bench.modeA.harmonicDeltaDb.toFixed(2)} dB
-                      </td>
-                      <td className="py-1.5 px-2">
-                        {bench.modeB.harmonicDeltaDb >= 0 ? '+' : ''}
-                        {bench.modeB.harmonicDeltaDb.toFixed(2)} dB
-                      </td>
-                      <td className="py-1.5 px-2">
-                        {bench.modeC.harmonicDeltaDb >= 0 ? '+' : ''}
-                        {bench.modeC.harmonicDeltaDb.toFixed(2)} dB
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-1.5 pr-3 text-[#B5B9BF]">Affected Bins (G &lt; 0.98)</td>
-                      <td className="py-1.5 px-2">{bench.modeA.affectedBinsPct.toFixed(1)}%</td>
-                      <td className="py-1.5 px-2">{bench.modeB.affectedBinsPct.toFixed(1)}%</td>
-                      <td className="py-1.5 px-2 text-[#22C55E]">
-                        {bench.modeC.affectedBinsPct.toFixed(1)}%
-                      </td>
-                    </tr>
-                    <tr>
-                      <td className="py-1.5 pr-3 text-[#B5B9BF]">Throughput Speed</td>
-                      <td className="py-1.5 px-2">{bench.modeA.realtimeFactor.toFixed(1)}× RT</td>
-                      <td className="py-1.5 px-2">{bench.modeB.realtimeFactor.toFixed(1)}× RT</td>
-                      <td className="py-1.5 px-2">{bench.modeC.realtimeFactor.toFixed(1)}× RT</td>
-                    </tr>
+                    {(() => {
+                      const cols = [bench.modeA, bench.modeB, bench.modeC, bench.modeC2, bench.modeBC];
+                      return (
+                        <>
+                          <tr>
+                            <td className="py-1.5 pr-2 text-[#B5B9BF]">F0 Error</td>
+                            {cols.map((c) => (
+                              <td key={c.mode} className="py-1.5 px-1.5">
+                                {c.measuredF0Hz > 0
+                                  ? `${c.pitchErrorCents >= 0 ? '+' : ''}${c.pitchErrorCents.toFixed(1)}c`
+                                  : 'Unv'}
+                              </td>
+                            ))}
+                          </tr>
+                          <tr>
+                            <td className="py-1.5 pr-2 text-[#B5B9BF]">Sub-H Atten</td>
+                            {cols.map((c) => (
+                              <td key={c.mode} className="py-1.5 px-1.5 font-semibold">
+                                {c.subHarmonicAttenDb.toFixed(2)} dB
+                              </td>
+                            ))}
+                          </tr>
+                          <tr>
+                            <td className="py-1.5 pr-2 text-[#B5B9BF]">Harmonic Δ</td>
+                            {cols.map((c) => (
+                              <td key={c.mode} className="py-1.5 px-1.5">
+                                {c.harmonicDeltaDb >= 0 ? '+' : ''}
+                                {c.harmonicDeltaDb.toFixed(2)} dB
+                              </td>
+                            ))}
+                          </tr>
+                          <tr>
+                            <td className="py-1.5 pr-2 text-[#B5B9BF]">Bins &lt;0.98</td>
+                            {cols.map((c) => (
+                              <td key={c.mode} className="py-1.5 px-1.5">
+                                {c.affectedBinsPct.toFixed(1)}%
+                              </td>
+                            ))}
+                          </tr>
+                          <tr>
+                            <td className="py-1.5 pr-2 text-[#B5B9BF]">Throughput</td>
+                            {cols.map((c) => (
+                              <td key={c.mode} className="py-1.5 px-1.5">
+                                {c.realtimeFactor.toFixed(1)}×
+                              </td>
+                            ))}
+                          </tr>
+                        </>
+                      );
+                    })()}
                   </tbody>
                 </table>
               </div>

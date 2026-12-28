@@ -1,4 +1,4 @@
-# VELUDO — M1 / M1.1 / M2.1 / M2.2 DSP Reference & Scientific Traceability
+# VELUDO — M1 / M1.1 / M2.1 / M2.2 / M2.3 DSP Reference & Scientific Traceability
 
 Primary scientific reference:
 - Fabig, L.; Janer, J. (2004). *Transforming Singing Voice Expression – The Sweetness Effect*. Proc. 7th Int. Conf. on Digital Audio Effects (DAFx-04), Naples, Italy, pp. 1–6.
@@ -82,6 +82,15 @@ This document explicitly distinguishes **scientific formulations from the paper*
   4. **Vibrato-Protected Harmonic Separation (`VibratoProtection`)**: Estimates causal vibrato depth/rate/slew over 20 frames, widening harmonic protection bands up to a hard cap ($\le 0.255 f_0$ so $f_0/3$ stays reachable) and penalizing harmonic-locked FM/AM sidebands.
   5. **Diffuse Skirt Guard & Bounded Smoothing (`SelectiveSpectralMask`, `MaskTemporalSmoother`)**: Enforces DC/Nyquist unity (`1.0`), harmonic shields, residual skirt preservation, and asymmetric per-bin temporal smoothing.
 - See [`MODE_C_ALGORITHM.md`](./MODE_C_ALGORITHM.md) and [`ROUGHNESS_EVIDENCE.md`](./ROUGHNESS_EVIDENCE.md) for full equations and design details.
+
+### Mode C2 — Dynamic Harmonic Protection & Low-Register Guard (M2.3 Experimental)
+- Isolated opt-in refinement (`ModeC2Mask.ts`) leaving Mode C (`'C'`) numerically untouched.
+- Enforces post-smoother harmonic collision recovery (`collisionRelMs = 3.2 ms` + confidence-gated harmonic floor blended at `0.88/hop`) so rapid F0 jumps or wide vibrato never leave newly arrived primary harmonics attenuated by stale temporal notches.
+- Adds accelerated obsolete-notch release during pitch motion, 64-slot normalized-frequency approval hysteresis, RMS attack/offset envelope guarding, 4-hop post-unvoiced recovery ramping, and `SpectralResolvability` (`resolvabilityGuard`) low-register scaling (`docs/DYNAMIC_HARMONIC_PROTECTION.md`, `docs/LOW_REGISTER_LIMITATIONS.md`).
+
+### Mode BC — Experimental Single-STFT Hybrid B/C Blend (M2.3 Experimental)
+- Isolated opt-in single-STFT convex mask blend (`HybridBCMask.ts`): $G[k] = (1 - w[k]) G_{C2}[k] + w[k] G_{B}[k]$.
+- Engages $w[k] > 0$ only when positive unexplained aperiodic roughness is detected (both elevated `SHF` and `energySubHarmonicity` alongside low structured lattice confidence), strictly gated by harmonic protection, diffuse breath ratio, pitch/voicing/stability/transient/resolvability gates, and `hybridMixCap` (`docs/HYBRID_BC_EVALUATION.md`).
 
 ## 6. Expression Adaptive Control (EAC)
 

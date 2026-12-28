@@ -630,6 +630,16 @@ export class AudioEngine {
     d.modeCAffectedBinsPct = sc[SCALAR_INDEX.modeCAffectedBinsPct];
     d.modeCMeanAttenDb = sc[SCALAR_INDEX.modeCMeanAttenDb];
     d.modeCMaxAttenDb = sc[SCALAR_INDEX.modeCMaxAttenDb];
+    d.spectralResolvability = sc[SCALAR_INDEX.spectralResolvability];
+    d.resolvabilityF02 = sc[SCALAR_INDEX.resolvabilityF02];
+    d.resolvabilityF03 = sc[SCALAR_INDEX.resolvabilityF03];
+    d.lowResWarning = sc[SCALAR_INDEX.lowResWarning] > 0.5;
+    d.c2HarmonicCollisionBins = sc[SCALAR_INDEX.c2HarmonicCollisionBins];
+    d.c2MaxHarmonicResidualAttenDb = sc[SCALAR_INDEX.c2MaxHarmonicResidualAttenDb];
+    d.c2ObsoleteNotchBins = sc[SCALAR_INDEX.c2ObsoleteNotchBins];
+    d.c2OnsetProtectionLevel = sc[SCALAR_INDEX.c2OnsetProtectionLevel];
+    d.hybridBlendWeight = sc[SCALAR_INDEX.hybridBlendWeight];
+    d.hybridUnexplainedRoughness = sc[SCALAR_INDEX.hybridUnexplainedRoughness];
 
     d.timingSource = msg.timingSource ?? (msg.timingAvailable ? 'high-res' : 'unavailable');
     d.timingAvailable = Boolean(msg.timingAvailable);

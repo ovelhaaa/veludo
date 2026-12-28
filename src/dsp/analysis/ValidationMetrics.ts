@@ -10,7 +10,7 @@
 
 import { FFT } from '../core/FFT';
 import { createHannWindow } from '../core/WindowFunctions';
-import { VeludoParameters } from '../engine/Parameters';
+import { SweetnessAlgorithm, VeludoParameters } from '../engine/Parameters';
 import { VeludoEngine } from '../engine/VeludoEngine';
 
 export interface PartialMeasurement {
@@ -45,7 +45,7 @@ export interface PitchTrackingReport {
 }
 
 export interface CleanTransparencyReport {
-  algorithm: 'A' | 'B' | 'C';
+  algorithm: SweetnessAlgorithm;
   rmsErrorDb: number;
   meanEffectiveAlpha: number;
   maxEffectiveAlpha: number;
@@ -407,7 +407,7 @@ export function evaluateCleanTransparency(
   const outRmsDb = computeRmsDb(aligned, margin, samples.length - margin);
 
   return {
-    algorithm: (params.algorithm ?? 'B') as 'A' | 'B' | 'C',
+    algorithm: (params.algorithm ?? 'B') as SweetnessAlgorithm,
     rmsErrorDb,
     meanEffectiveAlpha: frameCount > 0 ? alphaSum / frameCount : 0,
     maxEffectiveAlpha: alphaMax,
@@ -419,7 +419,7 @@ export function evaluateCleanTransparency(
 }
 
 export interface StemEvaluationReport {
-  algorithm: 'A' | 'B' | 'C';
+  algorithm: SweetnessAlgorithm;
   amount: number;
   /** Projection-based sub-harmonic reduction in dB (positive = attenuated) */
   subHarmonicReductionDb: number;
@@ -546,7 +546,7 @@ export function evaluateCompositeStems(
     inEnergy > 1e-18 && outEnergy > 1e-18 ? 10.0 * Math.log10(outEnergy / inEnergy) : 0.0;
 
   return {
-    algorithm: (params.algorithm ?? 'B') as 'A' | 'B' | 'C',
+    algorithm: (params.algorithm ?? 'B') as SweetnessAlgorithm,
     amount: params.amount ?? 50,
     subHarmonicReductionDb,
     errorToCleanTargetDb,
@@ -619,3 +619,256 @@ export function percentile(sortedValues: number[], p: number): number {
   );
   return sortedValues[idx];
 }
+
+export interface MultivariateStemReport extends StemEvaluationReport {
+  /** Multivariate least-squares (3x3 Gram inversion) sub-harmonic reduction (dB) */
+  lsSubHarmonicReductionDb: number;
+  /** Multivariate least-squares harmonic preservation (dB) */
+  lsHarmonicPreservationDb: number;
+  /** Multivariate least-squares residual preservation (dB) */
+  lsResidualPreservationDb: number;
+  /** Stem pairwise normalized correlations checking orthogonality */
+  corrHarmonicSub: number;
+  corrHarmonicResidual: number;
+  corrSubResidual: number;
+  maxStemCrossCorr: number;
+  /** Linear mix reconstruction error ||mix - (h+s+r+tr)|| in dBFS */
+  mixReconstructionErrorDb: number;
+  /** True when |corr| > 0.05 (warns univariate projection may suffer cross-talk) */
+  hasNonTrivialCrossTalk: boolean;
+}
+
+function solveSymmetric3x3(
+  a00: number,
+  a01: number,
+  a02: number,
+  a11: number,
+  a12: number,
+  a22: number,
+  b0: number,
+  b1: number,
+  b2: number
+): [number, number, number] {
+  // Regularize zero-energy stems cleanly to identity diagonal
+  const d0 = a00 > 1e-12 ? a00 : 1.0;
+  const d1 = a11 > 1e-12 ? a11 : 1.0;
+  const d2 = a22 > 1e-12 ? a22 : 1.0;
+  const m01 = a00 > 1e-12 && a11 > 1e-12 ? a01 : 0.0;
+  const m02 = a00 > 1e-12 && a22 > 1e-12 ? a02 : 0.0;
+  const m12 = a11 > 1e-12 && a22 > 1e-12 ? a12 : 0.0;
+
+  const det =
+    d0 * (d1 * d2 - m12 * m12) -
+    m01 * (m01 * d2 - m12 * m02) +
+    m02 * (m01 * m12 - d1 * m02);
+
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-18) {
+    return [b0 / d0, b1 / d1, b2 / d2];
+  }
+  const invDet = 1.0 / det;
+  const c00 = (d1 * d2 - m12 * m12) * invDet;
+  const c01 = (m02 * m12 - m01 * d2) * invDet;
+  const c02 = (m01 * m12 - d1 * m02) * invDet;
+  const c11 = (d0 * d2 - m02 * m02) * invDet;
+  const c12 = (m01 * m02 - d0 * m12) * invDet;
+  const c22 = (d0 * d1 - m01 * m01) * invDet;
+
+  return [
+    c00 * b0 + c01 * b1 + c02 * b2,
+    c01 * b0 + c11 * b1 + c12 * b2,
+    c02 * b0 + c12 * b1 + c22 * b2,
+  ];
+}
+
+/**
+ * Hardened multivariate least-squares stem projection (M2.3 Section 10.1):
+ * solves `[H, S, R]^T [H, S, R] * g = [H, S, R]^T y` simultaneously to eliminate cross-talk
+ * bias when stems are imperfectly orthogonal (e.g. vibrato or aperiodic roughness), and reports
+ * pairwise stem correlations alongside univariate metrics.
+ */
+export function evaluateCompositeStemsMultivariate(
+  mix: Float32Array,
+  harmonicStem: Float32Array,
+  subHarmonicStem: Float32Array,
+  residualStem: Float32Array,
+  transientStem: Float32Array,
+  sampleRate: number,
+  params: Partial<VeludoParameters>
+): MultivariateStemReport {
+  const base = evaluateCompositeStems(
+    mix,
+    harmonicStem,
+    subHarmonicStem,
+    residualStem,
+    transientStem,
+    sampleRate,
+    params
+  );
+
+  const engine = new VeludoEngine(sampleRate, params);
+  engine.setParameters(params, true);
+  const latency = engine.latencySamples;
+  const hopSize = engine.hopSize;
+  const totalLen = mix.length + latency;
+  const padded = new Float32Array(totalLen);
+  padded.set(mix, 0);
+  const rawOut = new Float32Array(totalLen);
+  for (let off = 0; off < totalLen; off += hopSize) {
+    const count = Math.min(hopSize, totalLen - off);
+    engine.processBlock(
+      padded.subarray(off, off + count),
+      rawOut.subarray(off, off + count),
+      count
+    );
+  }
+  const aligned = rawOut.subarray(latency, latency + mix.length);
+  const start = Math.min(mix.length - 1, Math.max(engine.fftSize * 2, Math.floor(mix.length * 0.22)));
+  const end = Math.max(start + 1, Math.min(mix.length - engine.fftSize, Math.floor(mix.length * 0.88)));
+
+  let gHH = 0, gSS = 0, gRR = 0;
+  let gHS = 0, gHR = 0, gSR = 0;
+  let bH = 0, bS = 0, bR = 0;
+  let reconErrSq = 0;
+
+  for (let i = start; i < end; i++) {
+    const y = aligned[i];
+    const h = harmonicStem[i];
+    const s = subHarmonicStem[i];
+    const r = residualStem[i];
+    const tr = transientStem[i];
+    gHH += h * h;
+    gSS += s * s;
+    gRR += r * r;
+    gHS += h * s;
+    gHR += h * r;
+    gSR += s * r;
+    bH += y * h;
+    bS += y * s;
+    bR += y * r;
+    const rec = mix[i] - (h + s + r + tr);
+    reconErrSq += rec * rec;
+  }
+
+  const [lsH, lsS, lsR] = solveSymmetric3x3(gHH, gHS, gHR, gSS, gSR, gRR, bH, bS, bR);
+
+  const corrHarmonicSub = gHH > 1e-12 && gSS > 1e-12 ? gHS / Math.sqrt(gHH * gSS) : 0;
+  const corrHarmonicResidual = gHH > 1e-12 && gRR > 1e-12 ? gHR / Math.sqrt(gHH * gRR) : 0;
+  const corrSubResidual = gSS > 1e-12 && gRR > 1e-12 ? gSR / Math.sqrt(gSS * gRR) : 0;
+  const maxStemCrossCorr = Math.max(
+    Math.abs(corrHarmonicSub),
+    Math.abs(corrHarmonicResidual),
+    Math.abs(corrSubResidual)
+  );
+  const reconRms = Math.sqrt(reconErrSq / Math.max(1, end - start));
+
+  return {
+    ...base,
+    lsHarmonicPreservationDb: gHH > 1e-12 ? 20.0 * Math.log10(Math.max(1e-4, Math.abs(lsH))) : 0.0,
+    lsSubHarmonicReductionDb: gSS > 1e-12 ? -20.0 * Math.log10(Math.max(1e-4, Math.abs(lsS))) : 0.0,
+    lsResidualPreservationDb: gRR > 1e-12 ? 20.0 * Math.log10(Math.max(1e-4, Math.abs(lsR))) : 0.0,
+    corrHarmonicSub,
+    corrHarmonicResidual,
+    corrSubResidual,
+    maxStemCrossCorr,
+    mixReconstructionErrorDb: reconRms > 1e-15 ? 20.0 * Math.log10(reconRms) : -300.0,
+    hasNonTrivialCrossTalk: maxStemCrossCorr > 0.05,
+  };
+}
+
+export interface DynamicTransitionReport {
+  algorithm: SweetnessAlgorithm;
+  /** Maximum attenuation (dB) suffered by any newly arrived harmonic bin within 120 ms after jump */
+  peakNewHarmonicAttenDb: number;
+  /** Mean attenuation (dB) across newly arrived harmonic bins during first 60 ms after jump */
+  meanNewHarmonicAttenDb: number;
+  /** Recovery time (hops) until all newly arrived harmonic bins return within 0.5 dB of unity */
+  recoveryHops: number;
+  recoveryMs: number;
+  /** Maximum harmonic collision bin count reported by C2 (0 for other modes) */
+  maxCollisionBins: number;
+  /** Maximum obsolete notch bins reported by C2 (0 for other modes) */
+  maxObsoleteNotchBins: number;
+}
+
+/**
+ * Evaluates dynamic harmonic protection immediately after a step pitch jump from `preJumpF0`
+ * to `postJumpF0` at `jumpTimeSec` (M2.3 Section 5.1/5.2).
+ */
+export function evaluateDynamicTransition(
+  samples: Float32Array,
+  sampleRate: number,
+  params: Partial<VeludoParameters>,
+  jumpTimeSec: number,
+  postJumpF0: number
+): DynamicTransitionReport {
+  const engine = new VeludoEngine(sampleRate, params);
+  engine.setParameters(params, true);
+
+  const hopSize = engine.hopSize;
+  const fftSize = engine.fftSize;
+  const binW = sampleRate / fftSize;
+  const hopMs = (hopSize / sampleRate) * 1000.0;
+  const out = new Float32Array(hopSize);
+
+  let peakAttDb = 0.0;
+  let sumAtt60 = 0.0;
+  let cnt60 = 0;
+  let recoveredHop = -1;
+  let maxCol = 0;
+  let maxObs = 0;
+
+  // Inspect first 8 harmonics of postJumpF0 below 3500 Hz
+  const targetHarmBins: number[] = [];
+  for (let m = 1; m <= 8; m++) {
+    const f = m * postJumpF0;
+    if (f > 3500 || f > sampleRate * 0.44) break;
+    targetHarmBins.push(Math.round(f / binW));
+  }
+
+  for (let off = 0; off + hopSize <= samples.length; off += hopSize) {
+    engine.processBlock(samples.subarray(off, off + hopSize), out, hopSize);
+    const centerSec = (off + hopSize - (fftSize >>> 1)) / sampleRate;
+    const dtMs = (centerSec - jumpTimeSec) * 1000.0;
+    if (dtMs < 0 || dtMs > 160) continue;
+
+    const hopIdx = Math.max(0, Math.round(dtMs / hopMs));
+    const mask = engine.diagnostics.spectralMask;
+    let frameWorstAttDb = 0.0;
+
+    for (let i = 0; i < targetHarmBins.length; i++) {
+      const k = targetHarmBins[i];
+      if (k < 1 || k >= mask.length - 1) continue;
+      const g = Math.min(mask[k - 1], mask[k], mask[k + 1]);
+      const attDb = g < 0.9999 ? -20.0 * Math.log10(Math.max(1e-4, g)) : 0.0;
+      if (attDb > frameWorstAttDb) frameWorstAttDb = attDb;
+      if (dtMs <= 60) {
+        sumAtt60 += attDb;
+        cnt60++;
+      }
+    }
+
+    if (frameWorstAttDb > peakAttDb) peakAttDb = frameWorstAttDb;
+    if (engine.diagnostics.c2HarmonicCollisionBins > maxCol) {
+      maxCol = engine.diagnostics.c2HarmonicCollisionBins;
+    }
+    if (engine.diagnostics.c2ObsoleteNotchBins > maxObs) {
+      maxObs = engine.diagnostics.c2ObsoleteNotchBins;
+    }
+
+    if (recoveredHop < 0 && hopIdx >= 1 && frameWorstAttDb <= 0.5) {
+      recoveredHop = hopIdx;
+    }
+  }
+
+  const finalRecHops = recoveredHop >= 0 ? recoveredHop : Math.ceil(160 / hopMs);
+  return {
+    algorithm: (params.algorithm ?? 'B') as SweetnessAlgorithm,
+    peakNewHarmonicAttenDb: peakAttDb,
+    meanNewHarmonicAttenDb: cnt60 > 0 ? sumAtt60 / cnt60 : 0.0,
+    recoveryHops: finalRecHops,
+    recoveryMs: finalRecHops * hopMs,
+    maxCollisionBins: maxCol,
+    maxObsoleteNotchBins: maxObs,
+  };
+}
+

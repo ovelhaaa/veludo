@@ -31,7 +31,24 @@ export type SignalPresetType =
   | 'intermittent_rough'
   | 'clean_to_rough_gradual'
   | 'legitimate_lower_octave'
-  | 'spurious_nonlattice_tone';
+  | 'spurious_nonlattice_tone'
+  // M2.3 Vocal Transition & Mixed Phonation Presets (synthetic diagnostic approximations — not substitutes for real voice)
+  | 'clean_alt_f02'
+  | 'clean_alt_f03'
+  | 'intermittent_rough_mixed'
+  | 'synthetic_vocal_fry'
+  | 'glottal_jitter'
+  | 'glottal_shimmer'
+  | 'modulated_breath_noise'
+  | 'formant_transition'
+  | 'glissando_up_down'
+  | 'rapid_octave_shifts'
+  | 'variable_vibrato'
+  | 'soft_vocal_onset'
+  | 'abrupt_vocal_onset'
+  | 'voiced_unvoiced_phrase'
+  | 'mixed_periodic_aperiodic'
+  | 'low_register_blurred';
 
 export type SpectralEnvelopeType =
   | 'vocal_slope'
@@ -261,6 +278,119 @@ export const SIGNAL_PRESET_CATALOG: SignalPresetInfo[] = [
     expectedVoiced: true,
     hasSubHarmonics: false,
   },
+  // M2.3 Vocal Transition & Mixed Phonation Presets (synthetic diagnostic approximations)
+  {
+    id: 'clean_alt_f02',
+    label: 'Clean ↔ Period Doubling (f0/2)',
+    description: '[Synthetic] Alternates clean vowel and diplophonic f0/2 bursts testing entry/release transitions.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'clean_alt_f03',
+    label: 'Clean ↔ Period Tripling (f0/3)',
+    description: '[Synthetic] Alternates clean vowel and f0/3 roughness testing temporal stability.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'intermittent_rough_mixed',
+    label: 'Intermittent Mixed Roughness',
+    description: '[Synthetic] Irregular rough bursts switching between f0/2 and f0/3 with clean gaps.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'synthetic_vocal_fry',
+    label: 'Synthetic Vocal Fry (Low Pulses)',
+    description: '[Synthetic] Low-rate glottal pulse approximation (~62 Hz) with dense sub-harmonic structure.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'glottal_jitter',
+    label: 'Glottal Pulse Jitter (Aperiodic F0)',
+    description: '[Synthetic] Cycle-to-cycle micro-period jitter generating stochastic inter-harmonic roughness.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'glottal_shimmer',
+    label: 'Glottal Amplitude Shimmer',
+    description: '[Synthetic] Cycle-to-cycle amplitude perturbation generating sideband shimmer roughness.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'modulated_breath_noise',
+    label: 'Glottal-Modulated Breath Noise',
+    description: '[Synthetic] Clean voice with glottal-rate amplitude-modulated aspiration air.',
+    expectedVoiced: true,
+    hasSubHarmonics: false,
+  },
+  {
+    id: 'formant_transition',
+    label: 'Formant Glide (/a/ → /e/ → /i/)',
+    description: '[Synthetic] Continuous vowel formant transition verifying spectral envelope preservation.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'glissando_up_down',
+    label: 'Ascending & Descending Glissando',
+    description: '[Synthetic] Fast melodic sweep up (+7 st) and down (-5 st) with roughness testing C2 tracking.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'rapid_octave_shifts',
+    label: 'Rapid Octave Shifts + Roughness',
+    description: '[Synthetic] Abrupt octave jumps (f0 ↔ 2·f0) with roughness testing C vs C2 harmonic collision.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'variable_vibrato',
+    label: 'Variable Vibrato Depth (10c→110c)',
+    description: '[Synthetic] Smoothly varying vibrato depth testing dynamic harmonic shield width.',
+    expectedVoiced: true,
+    hasSubHarmonics: false,
+  },
+  {
+    id: 'soft_vocal_onset',
+    label: 'Soft Breathy Vocal Onset',
+    description: '[Synthetic] Gentle 120 ms breathy-to-voiced fade-in testing onset naturalness.',
+    expectedVoiced: true,
+    hasSubHarmonics: false,
+  },
+  {
+    id: 'abrupt_vocal_onset',
+    label: 'Abrupt Glottal Vocal Onset',
+    description: '[Synthetic] Hard glottal plosive attack into rough vowel testing onset protection.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'voiced_unvoiced_phrase',
+    label: 'Voiced / Unvoiced / Consonant Phrase',
+    description: '[Synthetic] Multi-syllable phrase mixing plosives, sibilants, silence, and rough/clean vowels.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'mixed_periodic_aperiodic',
+    label: 'Mixed Periodic + Aperiodic Roughness',
+    description: '[Synthetic] Combined f0/3 lattice and stochastic glottal roughness stressing Mode C vs BC.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
+  {
+    id: 'low_register_blurred',
+    label: 'Low Register Blurred (65 Hz Rough)',
+    description: '[Synthetic] Deep bass register where f0/2 & f0/3 closely crowd STFT main lobes.',
+    expectedVoiced: true,
+    hasSubHarmonics: true,
+  },
 ];
 
 // Formant definitions [freqHz, bandwidthHz, gainLinear]
@@ -430,6 +560,40 @@ export function getReferenceF0AtTime(config: SignalLabConfig, tSec: number): num
     }
     case 'legitimate_lower_octave':
       return Math.max(45.0, f0Base * 0.5);
+    case 'synthetic_vocal_fry':
+      return Math.min(72.0, Math.max(52.0, f0Base * 0.32));
+    case 'low_register_blurred':
+      return Math.min(82.0, Math.max(55.0, f0Base));
+    case 'glissando_up_down': {
+      if (frac < 0.2) return f0Base;
+      if (frac < 0.5) {
+        const u = (frac - 0.2) / 0.3;
+        return f0Base * Math.pow(2.0, (7.0 * u) / 12.0);
+      }
+      if (frac < 0.8) {
+        const u = (frac - 0.5) / 0.3;
+        return f0Base * Math.pow(2.0, (7.0 - 12.0 * u) / 12.0);
+      }
+      return f0Base * Math.pow(2.0, -5.0 / 12.0);
+    }
+    case 'rapid_octave_shifts': {
+      const seg = Math.min(3, Math.floor(frac * 4.0));
+      return seg % 2 === 0 ? f0Base : Math.min(1800.0, f0Base * 2.0);
+    }
+    case 'variable_vibrato': {
+      const depthCents = 10.0 + 100.0 * Math.sin(Math.PI * frac);
+      const semi = (depthCents / 100.0) * Math.sin(2.0 * Math.PI * vibRateHz * tSec);
+      return f0Base * Math.pow(2.0, semi / 12.0);
+    }
+    case 'abrupt_vocal_onset':
+      return tSec < 0.12 ? 0.0 : f0Base;
+    case 'voiced_unvoiced_phrase': {
+      const seg = Math.min(5, Math.floor(frac * 6.0));
+      if (seg === 1 || seg === 3) return 0.0;
+      if (seg === 2) return f0Base * 1.25;
+      if (seg === 4) return f0Base * 1.5;
+      return f0Base;
+    }
     default:
       return f0Base;
   }
@@ -604,6 +768,59 @@ export function generateSignal(config: SignalLabConfig): GeneratedSignalResult {
       if (edge < 0.04) {
         localAmpEnv *= edge / 0.04;
       }
+    } else if (config.type === 'synthetic_vocal_fry') {
+      instF0 = Math.min(72.0, Math.max(52.0, f0Base * 0.32));
+    } else if (config.type === 'low_register_blurred') {
+      instF0 = Math.min(82.0, Math.max(55.0, f0Base));
+    } else if (config.type === 'glottal_jitter') {
+      // Deterministic cycle-by-cycle micro pitch perturbation (aperiodic jitter ~3-5%)
+      const jit = (0.015 + 0.055 * subLevel) * Math.sin(2.0 * Math.PI * 19.3 * t + 1.7 * Math.sin(2.0 * Math.PI * 7.1 * t));
+      instF0 = Math.max(45.0, f0Base * (1.0 + jit));
+    } else if (config.type === 'glissando_up_down') {
+      if (frac < 0.2) instF0 = f0Base;
+      else if (frac < 0.5) instF0 = f0Base * Math.pow(2.0, (7.0 * (frac - 0.2)) / (0.3 * 12.0));
+      else if (frac < 0.8) instF0 = f0Base * Math.pow(2.0, (7.0 - (12.0 * (frac - 0.5)) / 0.3) / 12.0);
+      else instF0 = f0Base * Math.pow(2.0, -5.0 / 12.0);
+    } else if (config.type === 'rapid_octave_shifts') {
+      const seg = Math.min(3, Math.floor(frac * 4.0));
+      instF0 = seg % 2 === 0 ? f0Base : Math.min(1800.0, f0Base * 2.0);
+    } else if (config.type === 'variable_vibrato') {
+      const depthCents = 10.0 + 100.0 * Math.sin(Math.PI * frac);
+      const semi = (depthCents / 100.0) * Math.sin(2.0 * Math.PI * vibRateHz * t);
+      instF0 = f0Base * Math.pow(2.0, semi / 12.0);
+    } else if (config.type === 'soft_vocal_onset') {
+      const onsetEnv = Math.min(1.0, t / 0.14);
+      localAmpEnv *= onsetEnv * onsetEnv;
+      localSubScale = 0.0;
+    } else if (config.type === 'abrupt_vocal_onset') {
+      if (t < 0.10) {
+        out[n] = 0.0;
+        continue;
+      } else if (t < 0.12) {
+        const u = (t - 0.10) / 0.02;
+        out[n] = prng.nextWhite() * 0.72 * Math.sin(Math.PI * u);
+        continue;
+      }
+      const postAtk = Math.min(1.0, (t - 0.12) / 0.008);
+      localAmpEnv *= postAtk;
+    } else if (config.type === 'voiced_unvoiced_phrase') {
+      const segPos = frac * 6.0;
+      const seg = Math.min(5, Math.floor(segPos));
+      const segLocal = segPos - seg;
+      if (seg === 1) {
+        // Sibilant / breath unvoiced consonant
+        out[n] = prng.nextWhite() * 0.25 * Math.sin(Math.PI * segLocal) * localAmpEnv;
+        continue;
+      }
+      if (seg === 3) {
+        // Silence pause
+        out[n] = 0.0;
+        continue;
+      }
+      instF0 = seg === 2 ? f0Base * 1.25 : seg === 4 ? f0Base * 1.5 : f0Base;
+      localSubScale = seg === 2 || seg === 4 ? Math.max(0.4, subLevel) : 0.0;
+      const edge = Math.min(segLocal, 1.0 - segLocal);
+      if (edge < 0.05) localAmpEnv *= edge / 0.05;
     }
 
     phaseMain += twoPiOverSr * instF0;
@@ -613,9 +830,25 @@ export function generateSignal(config: SignalLabConfig): GeneratedSignalResult {
 
     // 1. Primary harmonic series
     let sample = 0.0;
-    for (let m = 1; m <= maxHarmonics; m++) {
-      if (m * instF0 >= sr * 0.46) break;
-      sample += harmWeights[m] * Math.sin(m * phaseMain);
+    if (config.type === 'formant_transition') {
+      // Smoothly interpolate /a/ -> /e/ -> /i/ formant envelope over duration
+      for (let m = 1; m <= maxHarmonics; m++) {
+        const f = m * instF0;
+        if (f >= sr * 0.46) break;
+        const wA = evaluateSpectralEnvelope(f, 'formant_a');
+        const wE = evaluateSpectralEnvelope(f, 'formant_e');
+        const wI = evaluateSpectralEnvelope(f, 'formant_i');
+        const w =
+          frac < 0.5
+            ? wA * (1.0 - frac * 2.0) + wE * (frac * 2.0)
+            : wE * (1.0 - (frac - 0.5) * 2.0) + wI * ((frac - 0.5) * 2.0);
+        sample += w * Math.sin(m * phaseMain);
+      }
+    } else {
+      for (let m = 1; m <= maxHarmonics; m++) {
+        if (m * instF0 >= sr * 0.46) break;
+        sample += harmWeights[m] * Math.sin(m * phaseMain);
+      }
     }
 
     // Dual monophonic voice mix (major third above)
@@ -632,14 +865,17 @@ export function generateSignal(config: SignalLabConfig): GeneratedSignalResult {
     if (
       config.type === 'interleaved' ||
       config.type === 'period_doubling' ||
-      config.type === 'low_pitch_rough'
+      config.type === 'low_pitch_rough' ||
+      config.type === 'synthetic_vocal_fry' ||
+      config.type === 'low_register_blurred'
     ) {
       // Odd multiples of f0/2: (0.5, 1.5, 2.5, 3.5 ...) * f0
+      const fryBoost = config.type === 'synthetic_vocal_fry' ? Math.max(0.55, localSubScale) : localSubScale;
       for (let m = 1; m <= maxHarmonics; m++) {
         const subFreq = (m - 0.5) * instF0;
         if (subFreq >= sr * 0.46) break;
         const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
-        sample += localSubScale * w * Math.sin((2 * m - 1) * phaseSub2);
+        sample += fryBoost * w * Math.sin((2 * m - 1) * phaseSub2);
       }
     } else if (config.type === 'ambiguous_subharmonics') {
       // Sub-harmonics equal to or slightly stronger than primary harmonics (1.05x)
@@ -655,7 +891,12 @@ export function generateSignal(config: SignalLabConfig): GeneratedSignalResult {
       config.type === 'formant_vowel' ||
       config.type === 'rapid_transition' ||
       config.type === 'vibrato_rough' ||
-      config.type === 'voiced_unvoiced_alt'
+      config.type === 'voiced_unvoiced_alt' ||
+      config.type === 'formant_transition' ||
+      config.type === 'glissando_up_down' ||
+      config.type === 'rapid_octave_shifts' ||
+      config.type === 'abrupt_vocal_onset' ||
+      config.type === 'voiced_unvoiced_phrase'
     ) {
       // Commensurable f0/3 sub-harmonics excluding integer multiples of 3 (Fabig & Janer Fig. 1b)
       if (localSubScale > 1e-4) {
@@ -668,6 +909,70 @@ export function generateSignal(config: SignalLabConfig): GeneratedSignalResult {
           sample += localSubScale * 0.72 * w * Math.sin(k * phaseSub3);
         }
       }
+    } else if (config.type === 'clean_alt_f02') {
+      const seg = Math.floor(frac * 4.0);
+      if (seg % 2 === 1 && localSubScale > 1e-4) {
+        for (let m = 1; m <= maxHarmonics; m++) {
+          const subFreq = (m - 0.5) * instF0;
+          if (subFreq >= sr * 0.46) break;
+          const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
+          sample += localSubScale * w * Math.sin((2 * m - 1) * phaseSub2);
+        }
+      }
+    } else if (config.type === 'clean_alt_f03') {
+      const seg = Math.floor(frac * 4.0);
+      if (seg % 2 === 1 && localSubScale > 1e-4) {
+        const maxSubOrder = Math.min(36, maxHarmonics * 3);
+        for (let k = 1; k <= maxSubOrder; k++) {
+          if (k % 3 === 0) continue;
+          const subFreq = (k / 3.0) * instF0;
+          if (subFreq >= sr * 0.46) break;
+          const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
+          sample += localSubScale * 0.72 * w * Math.sin(k * phaseSub3);
+        }
+      }
+    } else if (config.type === 'intermittent_rough_mixed') {
+      if (frac >= 0.18 && frac <= 0.42) {
+        for (let m = 1; m <= maxHarmonics; m++) {
+          const subFreq = (m - 0.5) * instF0;
+          if (subFreq >= sr * 0.46) break;
+          const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
+          sample += localSubScale * w * Math.sin((2 * m - 1) * phaseSub2);
+        }
+      } else if (frac >= 0.58 && frac <= 0.84) {
+        const maxSubOrder = Math.min(36, maxHarmonics * 3);
+        for (let k = 1; k <= maxSubOrder; k++) {
+          if (k % 3 === 0) continue;
+          const subFreq = (k / 3.0) * instF0;
+          if (subFreq >= sr * 0.46) break;
+          const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
+          sample += localSubScale * 0.72 * w * Math.sin(k * phaseSub3);
+        }
+      }
+    } else if (config.type === 'glottal_shimmer') {
+      // Quasi-periodic cycle-to-cycle amplitude shimmer (modulated by sub-rate + irregular drift)
+      const shim =
+        Math.min(0.65, localSubScale * 0.85) *
+        (0.6 * Math.sin(phaseSub2) + 0.4 * Math.sin(2.0 * Math.PI * 37.7 * t));
+      sample *= 1.0 + shim;
+    } else if (config.type === 'mixed_periodic_aperiodic') {
+      // Structured f0/3 lattice PLUS aperiodic inter-harmonic roughness bursts
+      const maxSubOrder = Math.min(30, maxHarmonics * 3);
+      for (let k = 1; k <= maxSubOrder; k++) {
+        if (k % 3 === 0) continue;
+        const subFreq = (k / 3.0) * instF0;
+        if (subFreq >= sr * 0.46) break;
+        const w = evaluateSpectralEnvelope(subFreq, config.spectralEnvelope);
+        sample += localSubScale * 0.45 * w * Math.sin(k * phaseSub3);
+      }
+      // Stochastic mid-band glottal roughness (inharmonic FM/AM flutter)
+      const aperiodicFlutter =
+        localSubScale *
+        0.48 *
+        (Math.sin(phaseMain * 1.37 + 0.8 * Math.sin(2.0 * Math.PI * 29.0 * t)) +
+          0.7 * Math.sin(phaseMain * 2.71 + 0.6 * Math.sin(2.0 * Math.PI * 41.0 * t)) +
+          0.5 * Math.sin(phaseMain * 4.19 + 0.7 * Math.sin(2.0 * Math.PI * 53.0 * t)));
+      sample += aperiodicFlutter * evaluateSpectralEnvelope(instF0 * 2.0, config.spectralEnvelope);
     } else if (config.type === 'amplitude_mod') {
       // Multiplicative AM at f0/2 produces sub-harmonic sidebands at (m +/- 0.5)*f0
       const modDepth = Math.min(0.95, subLevel * 0.9);
@@ -735,21 +1040,30 @@ export function generateSignal(config: SignalLabConfig): GeneratedSignalResult {
       }
     }
 
-    // 3. Additive breath/noise floor (for harmonic_noise, low_snr_vocal, vibrato_rough, or noiseAmount > 0)
-    const effectiveNoise =
-      config.type === 'harmonic_noise'
-        ? Math.max(0.12, noiseLevel)
-        : config.type === 'low_snr_vocal'
-        ? Math.max(0.55, noiseLevel)
-        : config.type === 'vibrato_rough'
-        ? Math.max(0.10, noiseLevel)
-        : config.type === 'pure_harmonic' ||
-          config.type === 'missing_fundamental' ||
-          config.type === 'legitimate_lower_octave'
-        ? 0.0
-        : noiseLevel;
-    if (effectiveNoise > 1e-4) {
-      sample += prng.nextPink() * effectiveNoise * 1.4;
+    // 3. Additive breath/noise floor
+    if (config.type === 'modulated_breath_noise') {
+      const glottalMod = 0.55 + 0.45 * Math.sin(phaseMain);
+      sample += prng.nextPink() * Math.max(0.18, noiseLevel) * 1.5 * glottalMod;
+    } else if (config.type === 'soft_vocal_onset') {
+      const breathFade = Math.max(0.12, 1.0 - t / 0.20);
+      sample += prng.nextPink() * Math.max(0.14, noiseLevel) * 1.4 * breathFade;
+    } else {
+      const effectiveNoise =
+        config.type === 'harmonic_noise'
+          ? Math.max(0.12, noiseLevel)
+          : config.type === 'low_snr_vocal'
+          ? Math.max(0.55, noiseLevel)
+          : config.type === 'vibrato_rough'
+          ? Math.max(0.10, noiseLevel)
+          : config.type === 'pure_harmonic' ||
+            config.type === 'missing_fundamental' ||
+            config.type === 'legitimate_lower_octave' ||
+            config.type === 'variable_vibrato'
+          ? 0.0
+          : noiseLevel;
+      if (effectiveNoise > 1e-4) {
+        sample += prng.nextPink() * effectiveNoise * 1.4;
+      }
     }
 
     out[n] = sample * localAmpEnv;
@@ -785,7 +1099,7 @@ export interface StemCompositeConfig {
   sampleRate: number;
   durationSec: number;
   f0: number;
-  subHarmonicType: 'none' | 'f0_2' | 'f0_3' | 'isolated';
+  subHarmonicType: 'none' | 'f0_2' | 'f0_3' | 'isolated' | 'mixed_aperiodic';
   subHarmonicLevel: number; // 0..1
   noiseAmount: number; // 0..1 (pink breath noise)
   vibratoDepthCents: number; // 0..150
@@ -873,6 +1187,23 @@ export function generateCompositeWithStems(config: StemCompositeConfig): StemCom
         if (sf < sr * 0.46) {
           s += config.subHarmonicLevel * 1.2 * evaluateSpectralEnvelope(sf, config.spectralEnvelope) * Math.sin(5 * phaseSub2);
         }
+      } else if (config.subHarmonicType === 'mixed_aperiodic') {
+        // Combine moderate F0/3 lattice + non-lattice aperiodic inter-harmonic roughness
+        const maxK = Math.min(24, maxHarmonics * 3);
+        for (let k = 1; k <= maxK; k++) {
+          if (k % 3 === 0) continue;
+          const sf = (k / 3.0) * instF0;
+          if (sf >= sr * 0.46) break;
+          s += config.subHarmonicLevel * 0.35 * evaluateSpectralEnvelope(sf, config.spectralEnvelope) * Math.sin(k * phaseSub3);
+        }
+        const aperiodic =
+          config.subHarmonicLevel *
+          0.52 *
+          (Math.sin(phaseMain * 1.37 + 0.8 * Math.sin(2.0 * Math.PI * 29.0 * t)) +
+            0.75 * Math.sin(phaseMain * 2.71 + 0.6 * Math.sin(2.0 * Math.PI * 41.0 * t)) +
+            0.55 * Math.sin(phaseMain * 4.19 + 0.7 * Math.sin(2.0 * Math.PI * 53.0 * t)) +
+            0.40 * Math.sin(phaseMain * 5.63 + 0.5 * Math.sin(2.0 * Math.PI * 33.0 * t)));
+        s += aperiodic * evaluateSpectralEnvelope(instF0 * 2.0, config.spectralEnvelope);
       }
     }
 

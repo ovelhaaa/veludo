@@ -22,6 +22,7 @@ import { YinBackendMode } from '../analysis/pitch/YinDifferenceBackend';
 import { PitchTracker } from '../analysis/PitchTracker';
 import { PeakTrajectoryTracker } from '../analysis/roughness/PeakTrajectoryTracker';
 import { RoughnessEvidence } from '../analysis/roughness/RoughnessEvidence';
+import { SpectralResolvability } from '../analysis/roughness/SpectralResolvability';
 import { SubHarmonicLattice } from '../analysis/roughness/SubHarmonicLattice';
 import { VibratoProtection } from '../analysis/roughness/VibratoProtection';
 import { RoughnessEstimator } from '../analysis/RoughnessEstimator';
@@ -41,6 +42,8 @@ import { SweetnessAlgorithm, VeludoParameters } from '../engine/Parameters';
 import { AdaptiveController } from './AdaptiveController';
 import { HarmonicRenderer } from './HarmonicRenderer';
 import { ResidualPreserver } from './ResidualPreserver';
+import { HybridBCMask } from './selective/HybridBCMask';
+import { ModeC2Mask } from './selective/ModeC2Mask';
 import { SelectiveSpectralMask } from './selective/SelectiveSpectralMask';
 import { SpectralMask } from './SpectralMask';
 
@@ -71,6 +74,11 @@ export class SweetnessProcessor {
   public readonly vibratoProtection: VibratoProtection;
   public readonly roughnessEvidence: RoughnessEvidence;
   public readonly selectiveMask: SelectiveSpectralMask;
+
+  // M2.3 Opt-in Experimental Variants (strictly isolated from Modes A, B, and M2.2 Mode C)
+  public readonly spectralResolvability: SpectralResolvability;
+  public readonly modeC2Mask: ModeC2Mask;
+  public readonly hybridBCMask: HybridBCMask;
 
   public readonly harmonicRenderer: HarmonicRenderer;
   public readonly residualPreserver: ResidualPreserver;
@@ -104,6 +112,9 @@ export class SweetnessProcessor {
     cVibrato: 0,
     cEvidence: 0,
     cMask: 0,
+    cResolvability: 0,
+    c2Mask: 0,
+    hybridBC: 0,
   };
 
   constructor(
@@ -136,6 +147,10 @@ export class SweetnessProcessor {
     this.roughnessEvidence = new RoughnessEvidence(mainLobeBins);
     this.selectiveMask = new SelectiveSpectralMask(fftSize, hopSize, sampleRate, mainLobeBins);
 
+    this.spectralResolvability = new SpectralResolvability(fftSize, sampleRate, windowType);
+    this.modeC2Mask = new ModeC2Mask(fftSize, hopSize, sampleRate, mainLobeBins);
+    this.hybridBCMask = new HybridBCMask(fftSize, hopSize, sampleRate);
+
     this.harmonicRenderer = new HarmonicRenderer(fftSize, sampleRate, renderLobeHalf);
     this.residualPreserver = new ResidualPreserver(fftSize, sampleRate);
     this.spectralMask = new SpectralMask(fftSize, hopSize, sampleRate);
@@ -167,6 +182,9 @@ export class SweetnessProcessor {
     this.vibratoProtection.reset();
     this.roughnessEvidence.reset();
     this.selectiveMask.reset();
+    this.spectralResolvability.reset();
+    this.modeC2Mask.reset();
+    this.hybridBCMask.reset();
     this.harmonicRenderer.reset();
     this.residualPreserver.reset();
     this.spectralMask.reset();
@@ -202,7 +220,7 @@ export class SweetnessProcessor {
       origIm[k] = specIm[k];
     }
 
-    // Handle clean Mode A <-> Mode B <-> Mode C transition without cross-contaminating temporal state
+    // Handle clean transitions across A / B / C / C2 / BC without cross-contaminating temporal state
     if (this.lastAlgorithm !== null && this.lastAlgorithm !== params.algorithm) {
       if (params.algorithm === 'B') {
         this.spectralMask.reset();
@@ -212,6 +230,19 @@ export class SweetnessProcessor {
         this.vibratoProtection.reset();
         this.roughnessEvidence.reset();
         this.selectiveMask.reset();
+      } else if (params.algorithm === 'C2') {
+        this.subHarmonicLattice.reset();
+        this.peakTrajectoryTracker.reset();
+        this.vibratoProtection.reset();
+        this.roughnessEvidence.reset();
+        this.modeC2Mask.reset();
+      } else if (params.algorithm === 'BC') {
+        this.subHarmonicLattice.reset();
+        this.peakTrajectoryTracker.reset();
+        this.vibratoProtection.reset();
+        this.roughnessEvidence.reset();
+        this.modeC2Mask.reset();
+        this.hybridBCMask.reset();
       }
     }
     this.lastAlgorithm = params.algorithm;
@@ -301,17 +332,27 @@ export class SweetnessProcessor {
       tMark = tNext;
     }
 
-    // 7. Expression Adaptive Control (EAC) & Mode C Roughness Intelligence
+    // 6b. Spectral Resolvability Index (pure scalar diagnostic; never alters A/B/C audio)
+    const tRes0 = prof ? hiResNowMs() : 0;
+    this.spectralResolvability.evaluate(f0, voicingConf);
+    if (prof) {
+      this.lastModuleTimings.cResolvability = hiResNowMs() - tRes0;
+    }
+
+    // 7. Expression Adaptive Control (EAC) & Selective Family Roughness Intelligence
     const amountNorm = params.amount * 0.01;
     const adaptiveNorm = params.adaptive * 0.01;
     const sensitivityNorm = params.sensitivity * 0.01;
     const residualPreserveNorm = params.residualPreserve * 0.01;
     const transientPreserveNorm = params.transientPreserve * 0.01;
 
-    const isModeC = params.algorithm === 'C';
+    const isSelectiveFamily =
+      params.algorithm === 'C' || params.algorithm === 'C2' || params.algorithm === 'BC';
+    const isModeC2 = params.algorithm === 'C2';
+    const isModeBC = params.algorithm === 'BC';
     let roughnessDrive = this.roughnessEstimator.subHarmonicity;
 
-    if (isModeC) {
+    if (isSelectiveFamily) {
       const selectivityNorm = params.selectivity * 0.01;
       const persistenceNorm = params.persistence * 0.01;
       const vibratoProtectNorm = params.vibratoProtect * 0.01;
@@ -376,8 +417,7 @@ export class SweetnessProcessor {
         tMark = tC4;
       }
 
-      // Drive EAC in Mode C from lattice confidence + approved candidate evidence so even
-      // isolated approved candidates are not starved by global SHF while clean voices stay neutral
+      // Drive EAC in Selective Family from lattice confidence + approved candidate evidence
       let maxApprovedEv = 0.0;
       if (this.roughnessEvidence.approvedCount > 0) {
         for (let i = 0; i < this.peakDetector.count; i++) {
@@ -398,6 +438,8 @@ export class SweetnessProcessor {
       this.lastModuleTimings.cVibrato = 0;
       this.lastModuleTimings.cEvidence = 0;
       this.lastModuleTimings.cMask = 0;
+      this.lastModuleTimings.c2Mask = 0;
+      this.lastModuleTimings.hybridBC = 0;
     }
 
     const effectiveAlpha = this.adaptiveController.update(
@@ -433,11 +475,15 @@ export class SweetnessProcessor {
       // Reset temporal masks cleanly to unity when inactive, without modifying specRe/Im
       this.spectralMask.mask.fill(1.0);
       this.selectiveMask.reset();
+      this.modeC2Mask.reset();
+      this.hybridBCMask.reset();
       if (telemetryMode === 'full') {
         gainView.fill(1.0);
       }
       if (prof) {
         this.lastModuleTimings.cMask = 0;
+        this.lastModuleTimings.c2Mask = 0;
+        this.lastModuleTimings.hybridBC = 0;
       }
     } else if (params.algorithm === 'A') {
       // Mode A — Reference (Fabig & Janer 2004): Y[k] = (1 - alpha)*X[k] + alpha*H[k]
@@ -517,8 +563,8 @@ export class SweetnessProcessor {
         gainView[0] = 1.0;
         gainView[numBins - 1] = 1.0;
       }
-    } else {
-      // Mode C — Selective Sub-Harmonic Attenuation: Y[k] = X[k] * G_sel[k] (phase preserved)
+    } else if (params.algorithm === 'C') {
+      // Mode C — Selective Sub-Harmonic Attenuation (M2.2 canonical, numerically frozen)
       const fastRelease =
         this.peakTrajectoryTracker.pitchJumpReset ||
         this.vibratoProtection.isPitchJump ||
@@ -559,6 +605,105 @@ export class SweetnessProcessor {
       }
       if (prof) {
         this.lastModuleTimings.cMask = hiResNowMs() - tMask0;
+        this.lastModuleTimings.c2Mask = 0;
+        this.lastModuleTimings.hybridBC = 0;
+      }
+    } else {
+      // Mode C2 (Dynamic Harmonic Protection) and Mode BC (Single-STFT Hybrid B/C)
+      const fastRelease =
+        this.peakTrajectoryTracker.pitchJumpReset ||
+        this.vibratoProtection.isPitchJump ||
+        this.transientDetector.transientProbability > 0.55 ||
+        voicingConf < 0.28;
+
+      let frameSumSq = 0.0;
+      const tfLen = timeFrame.length;
+      for (let n = 0; n < tfLen; n++) {
+        const s = timeFrame[n];
+        frameSumSq += s * s;
+      }
+      const frameRms = Math.sqrt(frameSumSq / Math.max(1, tfLen));
+      const frameRmsDb = frameRms > 1e-6 ? 20.0 * Math.log10(frameRms) : -120.0;
+
+      const resolvabilityGuardNorm = params.resolvabilityGuard * 0.01;
+      const tC20 = prof ? hiResNowMs() : 0;
+      this.modeC2Mask.compute(
+        this.peakDetector,
+        this.harmonicClassifier,
+        this.residualPreserver,
+        this.subHarmonicLattice,
+        this.vibratoProtection,
+        this.roughnessEvidence,
+        this.spectralResolvability,
+        f0,
+        pitchConf,
+        voicingConf,
+        frameRmsDb,
+        effectiveAlpha,
+        params.maxAttenuationDb,
+        residualPreserveNorm,
+        transientPreserveNorm,
+        resolvabilityGuardNorm,
+        params.attackMs,
+        params.releaseMs,
+        params.bandLowHz,
+        params.bandHighHz,
+        fastRelease
+      );
+      if (prof) {
+        this.lastModuleTimings.cMask = 0;
+        this.lastModuleTimings.c2Mask = hiResNowMs() - tC20;
+      }
+
+      let finalMask = this.modeC2Mask.mask;
+
+      if (isModeBC) {
+        const tBC0 = prof ? hiResNowMs() : 0;
+        this.hybridBCMask.compute(
+          this.peakDetector,
+          this.harmonicClassifier,
+          this.residualPreserver,
+          this.spectralResolvability,
+          this.modeC2Mask.mask,
+          this.modeC2Mask.harmProt,
+          f0,
+          pitchConf,
+          voicingConf,
+          this.pitchTracker.stability,
+          this.transientDetector.transientProbability,
+          transientPreserveNorm,
+          this.roughnessEstimator.energySubHarmonicity,
+          this.roughnessEstimator.shf,
+          this.subHarmonicLattice.globalRoughnessConfidence,
+          effectiveAlpha,
+          params.maxAttenuationDb,
+          residualPreserveNorm,
+          harmTolNorm,
+          resolvabilityGuardNorm,
+          params.hybridMixCap * 0.01,
+          params.bandLowHz,
+          params.bandHighHz
+        );
+        finalMask = this.hybridBCMask.mask;
+        if (prof) {
+          this.lastModuleTimings.hybridBC = hiResNowMs() - tBC0;
+        }
+      } else if (prof) {
+        this.lastModuleTimings.hybridBC = 0;
+      }
+
+      const recordView = telemetryMode === 'full';
+      for (let k = 1; k < numBins - 1; k++) {
+        const gk = finalMask[k];
+        specRe[k] = origRe[k] * gk;
+        specIm[k] = origIm[k] * gk;
+        if (recordView) {
+          gainView[k] = gk;
+        }
+      }
+      if (recordView) {
+        gainView[0] = 1.0;
+        gainView[numBins - 1] = 1.0;
       }
     }
 
@@ -594,22 +739,60 @@ export class SweetnessProcessor {
       diagnostics.requestedAmount = amountNorm;
       diagnostics.effectiveAlpha = isActive ? effectiveAlpha : 0.0;
 
-      // Mode C scalar diagnostics (zeroed cleanly when not in Mode C)
-      if (isModeC) {
+      // M2.3 Spectral Resolvability (computed across all modes)
+      diagnostics.spectralResolvability = this.spectralResolvability.overallResolvability;
+      diagnostics.resolvabilityF02 = this.spectralResolvability.f02Resolvability;
+      diagnostics.resolvabilityF03 = this.spectralResolvability.f03Resolvability;
+      diagnostics.lowResWarning = this.spectralResolvability.lowResolutionWarning;
+
+      // Mode C / C2 / BC scalar diagnostics (zeroed cleanly when in Mode A or B)
+      if (isSelectiveFamily) {
         diagnostics.modeCRoughnessConf = this.subHarmonicLattice.globalRoughnessConfidence;
         diagnostics.modeCF02Conf = this.subHarmonicLattice.globalF02Confidence;
         diagnostics.modeCF03Conf = this.subHarmonicLattice.globalF03Confidence;
         diagnostics.modeCDominantHypothesis = this.subHarmonicLattice.dominantHypothesis;
         diagnostics.modeCCandidateCount = this.roughnessEvidence.candidateCount;
-        diagnostics.modeCApprovedCount = this.roughnessEvidence.approvedCount;
-        diagnostics.modeCRejectedCount = this.roughnessEvidence.rejectedCount;
         diagnostics.modeCTrajectoryCount = this.peakTrajectoryTracker.activeTrajectoryCount;
         diagnostics.modeCVibratoProtectLevel = this.vibratoProtection.protectionLevel;
         diagnostics.modeCVibratoDepthCents = this.vibratoProtection.vibratoDepthCents;
-        diagnostics.modeCRemovedEnergyRatio = this.selectiveMask.estimatedRemovedEnergyRatio;
-        diagnostics.modeCAffectedBinsPct = this.selectiveMask.affectedBinsPct;
-        diagnostics.modeCMeanAttenDb = this.selectiveMask.meanAttenuationDb;
-        diagnostics.modeCMaxAttenDb = this.selectiveMask.maxAttenuationDb;
+
+        if (isModeC2 || isModeBC) {
+          diagnostics.modeCApprovedCount = this.modeC2Mask.approvedCount;
+          diagnostics.modeCRejectedCount = this.modeC2Mask.rejectedCount;
+          diagnostics.c2HarmonicCollisionBins = this.modeC2Mask.harmonicCollisionBins;
+          diagnostics.c2MaxHarmonicResidualAttenDb = this.modeC2Mask.maxHarmonicResidualAttenDb;
+          diagnostics.c2ObsoleteNotchBins = this.modeC2Mask.obsoleteNotchBins;
+          diagnostics.c2OnsetProtectionLevel = this.modeC2Mask.onsetProtectionLevel;
+
+          if (isModeBC) {
+            diagnostics.modeCRemovedEnergyRatio = this.hybridBCMask.estimatedRemovedEnergyRatio;
+            diagnostics.modeCAffectedBinsPct = this.hybridBCMask.affectedBinsPct;
+            diagnostics.modeCMeanAttenDb = this.hybridBCMask.meanAttenuationDb;
+            diagnostics.modeCMaxAttenDb = this.hybridBCMask.maxAttenuationDb;
+            diagnostics.hybridBlendWeight = this.hybridBCMask.smoothedGlobalWeight;
+            diagnostics.hybridUnexplainedRoughness = this.hybridBCMask.unexplainedRoughness;
+          } else {
+            diagnostics.modeCRemovedEnergyRatio = this.modeC2Mask.estimatedRemovedEnergyRatio;
+            diagnostics.modeCAffectedBinsPct = this.modeC2Mask.affectedBinsPct;
+            diagnostics.modeCMeanAttenDb = this.modeC2Mask.meanAttenuationDb;
+            diagnostics.modeCMaxAttenDb = this.modeC2Mask.maxAttenuationDb;
+            diagnostics.hybridBlendWeight = 0;
+            diagnostics.hybridUnexplainedRoughness = 0;
+          }
+        } else {
+          diagnostics.modeCApprovedCount = this.roughnessEvidence.approvedCount;
+          diagnostics.modeCRejectedCount = this.roughnessEvidence.rejectedCount;
+          diagnostics.modeCRemovedEnergyRatio = this.selectiveMask.estimatedRemovedEnergyRatio;
+          diagnostics.modeCAffectedBinsPct = this.selectiveMask.affectedBinsPct;
+          diagnostics.modeCMeanAttenDb = this.selectiveMask.meanAttenuationDb;
+          diagnostics.modeCMaxAttenDb = this.selectiveMask.maxAttenuationDb;
+          diagnostics.c2HarmonicCollisionBins = 0;
+          diagnostics.c2MaxHarmonicResidualAttenDb = 0;
+          diagnostics.c2ObsoleteNotchBins = 0;
+          diagnostics.c2OnsetProtectionLevel = 0;
+          diagnostics.hybridBlendWeight = 0;
+          diagnostics.hybridUnexplainedRoughness = 0;
+        }
       } else {
         diagnostics.modeCRoughnessConf = 0;
         diagnostics.modeCF02Conf = 0;
@@ -625,6 +808,12 @@ export class SweetnessProcessor {
         diagnostics.modeCAffectedBinsPct = 0;
         diagnostics.modeCMeanAttenDb = 0;
         diagnostics.modeCMaxAttenDb = 0;
+        diagnostics.c2HarmonicCollisionBins = 0;
+        diagnostics.c2MaxHarmonicResidualAttenDb = 0;
+        diagnostics.c2ObsoleteNotchBins = 0;
+        diagnostics.c2OnsetProtectionLevel = 0;
+        diagnostics.hybridBlendWeight = 0;
+        diagnostics.hybridUnexplainedRoughness = 0;
       }
 
       if (telemetryMode === 'full') {
@@ -652,6 +841,7 @@ export class SweetnessProcessor {
         let hCount = 0;
         let sCount = 0;
         let cCount = 0;
+        const useC2Approval = isModeC2 || isModeBC;
         for (let i = 0; i < this.peakDetector.count; i++) {
           const cls = this.harmonicClassifier.peakClass[i];
           if (cls === PEAK_CLASS_HARMONIC && hCount < MAX_DIAG_PEAKS) {
@@ -664,11 +854,19 @@ export class SweetnessProcessor {
             sCount++;
           }
 
-          if (isModeC && this.roughnessEvidence.peakIsCandidate[i] !== 0 && cCount < MAX_DIAG_PEAKS) {
+          if (
+            isSelectiveFamily &&
+            this.roughnessEvidence.peakIsCandidate[i] !== 0 &&
+            cCount < MAX_DIAG_PEAKS
+          ) {
             diagnostics.candidatePeakFreqs[cCount] = this.peakDetector.peakFreq[i];
             diagnostics.candidatePeakDb[cCount] = this.peakDetector.peakLogMagDb[i];
-            diagnostics.candidatePeakConf[cCount] = this.roughnessEvidence.evCombined[i];
-            diagnostics.candidatePeakApproved[cCount] = this.roughnessEvidence.peakApproved[i];
+            diagnostics.candidatePeakConf[cCount] = useC2Approval
+              ? this.modeC2Mask.peakCombinedEff[i]
+              : this.roughnessEvidence.evCombined[i];
+            diagnostics.candidatePeakApproved[cCount] = useC2Approval
+              ? this.modeC2Mask.peakApproved[i]
+              : this.roughnessEvidence.peakApproved[i];
             cCount++;
           }
         }
@@ -676,7 +874,7 @@ export class SweetnessProcessor {
         diagnostics.subHarmonicPeakCount = sCount;
         diagnostics.candidatePeakCount = cCount;
 
-        if (isModeC) {
+        if (isSelectiveFamily) {
           const hpCnt = Math.min(this.vibratoProtection.numProtectedHarmonics, MAX_DIAG_HARM_PROT);
           diagnostics.harmonicProtCount = hpCnt;
           for (let m = 1; m <= hpCnt; m++) {

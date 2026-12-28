@@ -65,7 +65,11 @@ export const ControlRack: React.FC<ControlRackProps> = ({
               ? 'Mode A · Reference'
               : params.algorithm === 'B'
                 ? 'Mode B · Adaptive Mask'
-                : 'Mode C · Selective'}
+                : params.algorithm === 'C'
+                  ? 'Mode C · Selective'
+                  : params.algorithm === 'C2'
+                    ? 'Mode C2 · Dyn Protect'
+                    : 'Mode BC · Hybrid (Exp)'}
           </span>
         </div>
 
@@ -108,6 +112,32 @@ export const ControlRack: React.FC<ControlRackProps> = ({
                 }`}
               >
                 C · Selective
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1 bg-[#1A1C1F] p-0.5 border border-[#32363C] rounded-[2px]">
+              <button
+                type="button"
+                title="Opt-in M2.3 experimental variant: Dynamic Harmonic Protection + Low-Register Resolvability Guard"
+                onClick={() => onChangeParams({ algorithm: 'C2' })}
+                className={`py-1 px-1.5 text-[10px] font-mono rounded-[1px] whitespace-nowrap transition-colors ${
+                  params.algorithm === 'C2'
+                    ? 'bg-[#D9531E] text-[#FFFFFF] font-semibold'
+                    : 'text-[#8A8F98] hover:text-[#F2F1ED]'
+                }`}
+              >
+                C2 · Dyn Protect (Exp)
+              </button>
+              <button
+                type="button"
+                title="Opt-in M2.3 experimental variant: Single-STFT Hybrid B/C convex mask blend"
+                onClick={() => onChangeParams({ algorithm: 'BC' })}
+                className={`py-1 px-1.5 text-[10px] font-mono rounded-[1px] whitespace-nowrap transition-colors ${
+                  params.algorithm === 'BC'
+                    ? 'bg-[#D9531E] text-[#FFFFFF] font-semibold'
+                    : 'text-[#8A8F98] hover:text-[#F2F1ED]'
+                }`}
+              >
+                BC · Hybrid (Exp)
               </button>
             </div>
           </div>
@@ -158,11 +188,15 @@ export const ControlRack: React.FC<ControlRackProps> = ({
             onChange={(v) => onChangeParams({ transientPreserve: v })}
           />
 
-          {params.algorithm === 'C' && (
+          {(params.algorithm === 'C' || params.algorithm === 'C2' || params.algorithm === 'BC') && (
             <div className="flex flex-col gap-3 pt-2.5 border-t border-[#32363C]">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-mono uppercase tracking-[0.06em] text-[#D9531E]">
-                  Mode C · Selective Intelligence
+                  {params.algorithm === 'C'
+                    ? 'Mode C · Selective Intelligence'
+                    : params.algorithm === 'C2'
+                      ? 'Mode C2 · Dynamic Protection'
+                      : 'Mode BC · Hybrid Selective'}
                 </span>
                 <span className="text-[9.5px] font-mono text-[#8A8F98]">Experimental</span>
               </div>
@@ -213,6 +247,28 @@ export const ControlRack: React.FC<ControlRackProps> = ({
                 defaultValue={DEFAULT_PARAMETERS.maxAttenuationDb}
                 onChange={(v) => onChangeParams({ maxAttenuationDb: v })}
               />
+              {(params.algorithm === 'C2' || params.algorithm === 'BC') && (
+                <ParameterSlider
+                  label="Resolvability Guard"
+                  value={params.resolvabilityGuard}
+                  min={0}
+                  max={100}
+                  unit="%"
+                  defaultValue={DEFAULT_PARAMETERS.resolvabilityGuard}
+                  onChange={(v) => onChangeParams({ resolvabilityGuard: v })}
+                />
+              )}
+              {params.algorithm === 'BC' && (
+                <ParameterSlider
+                  label="Hybrid B Cap"
+                  value={params.hybridMixCap}
+                  min={0}
+                  max={65}
+                  unit="%"
+                  defaultValue={DEFAULT_PARAMETERS.hybridMixCap}
+                  onChange={(v) => onChangeParams({ hybridMixCap: v })}
+                />
+              )}
             </div>
           )}
         </div>

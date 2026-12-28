@@ -58,6 +58,17 @@ interface ReadoutState {
   modeCAffectedBinsPct: number;
   modeCMeanAttenDb: number;
   modeCMaxAttenDb: number;
+  // M2.3 Resolvability, C2, Hybrid BC
+  spectralResolvability: number;
+  resolvabilityF02: number;
+  resolvabilityF03: number;
+  lowResWarning: boolean;
+  c2HarmonicCollisionBins: number;
+  c2MaxHarmonicResidualAttenDb: number;
+  c2ObsoleteNotchBins: number;
+  c2OnsetProtectionLevel: number;
+  hybridBlendWeight: number;
+  hybridUnexplainedRoughness: number;
 }
 
 function hypothesisLabel(h: number): string {
@@ -122,6 +133,16 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine, alg
       modeCAffectedBinsPct: cur.modeCAffectedBinsPct,
       modeCMeanAttenDb: cur.modeCMeanAttenDb,
       modeCMaxAttenDb: cur.modeCMaxAttenDb,
+      spectralResolvability: cur.spectralResolvability,
+      resolvabilityF02: cur.resolvabilityF02,
+      resolvabilityF03: cur.resolvabilityF03,
+      lowResWarning: cur.lowResWarning,
+      c2HarmonicCollisionBins: cur.c2HarmonicCollisionBins,
+      c2MaxHarmonicResidualAttenDb: cur.c2MaxHarmonicResidualAttenDb,
+      c2ObsoleteNotchBins: cur.c2ObsoleteNotchBins,
+      c2OnsetProtectionLevel: cur.c2OnsetProtectionLevel,
+      hybridBlendWeight: cur.hybridBlendWeight,
+      hybridUnexplainedRoughness: cur.hybridUnexplainedRoughness,
     };
   };
 
@@ -152,6 +173,14 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine, alg
             {d.noteLabel} {centsStr}
             {d.octaveAmbiguity ? ' · Oct?' : ''}
             {d.pitchRangeClamped ? ` · ≥${Math.ceil(d.pitchEffectiveMinHz)}Hz` : ''}
+            {d.lowResWarning && d.isVoiced ? (
+              <span
+                className="text-[#B45309] font-semibold"
+                title={`Low spectral resolvability (${(d.spectralResolvability * 100).toFixed(0)}%) — F0/2: ${(d.resolvabilityF02 * 100).toFixed(0)}%, F0/3: ${(d.resolvabilityF03 * 100).toFixed(0)}%`}
+              >
+                {' '}· LowRes
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -261,8 +290,8 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine, alg
         </div>
       </div>
 
-      {/* Mode C — Selective Sub-Harmonic Intelligence Diagnostics Strip (M2.2 Section 17) */}
-      {algorithm === 'C' && (
+      {/* Selective Family Diagnostics Strip (Mode C, C2, BC) */}
+      {(algorithm === 'C' || algorithm === 'C2' || algorithm === 'BC') && (
         <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-6 gap-px bg-[#32363C] border border-[#191B1E] rounded-[2px] overflow-hidden text-[#F2F1ED]">
           <div className="bg-[#242629] px-3 py-1.5">
             <span className="text-[9.5px] font-mono text-[#9EA2A8]">Roughness / Lattice</span>
@@ -281,28 +310,60 @@ export const DiagnosticsBar: React.FC<DiagnosticsBarProps> = ({ audioEngine, alg
               <span className="text-[#8A8F98]"> / {d.modeCCandidateCount}</span>
             </div>
             <div className="font-mono tabular-nums text-[9.5px] text-[#8A8F98]">
-              Rejected: {d.modeCRejectedCount}
+              Rejected: {d.modeCRejectedCount} · Trk {d.modeCTrajectoryCount}
             </div>
           </div>
 
           <div className="bg-[#242629] px-3 py-1.5">
-            <span className="text-[9.5px] font-mono text-[#9EA2A8]">Active Trajectories</span>
-            <div className="font-mono tabular-nums text-[12px] font-semibold mt-0.5">
-              {d.modeCTrajectoryCount}
+            <span className="text-[9.5px] font-mono text-[#9EA2A8]">Resolvability</span>
+            <div
+              className={`font-mono tabular-nums text-[12px] font-semibold mt-0.5 ${
+                d.lowResWarning ? 'text-[#EAB308]' : 'text-[#22C55E]'
+              }`}
+            >
+              {(d.spectralResolvability * 100).toFixed(0)}%
             </div>
             <div className="font-mono tabular-nums text-[9.5px] text-[#8A8F98]">
-              F0-normalized tracks
+              /2 {(d.resolvabilityF02 * 100).toFixed(0)}% · /3 {(d.resolvabilityF03 * 100).toFixed(0)}%
             </div>
           </div>
 
           <div className="bg-[#242629] px-3 py-1.5">
-            <span className="text-[9.5px] font-mono text-[#9EA2A8]">Vibrato Protection</span>
-            <div className="font-mono tabular-nums text-[12px] font-semibold text-[#22C55E] mt-0.5">
-              {(d.modeCVibratoProtectLevel * 100).toFixed(0)}%
-            </div>
-            <div className="font-mono tabular-nums text-[9.5px] text-[#8A8F98]">
-              Depth ±{d.modeCVibratoDepthCents.toFixed(0)}c
-            </div>
+            <span className="text-[9.5px] font-mono text-[#9EA2A8]">
+              {algorithm === 'BC'
+                ? 'Hybrid B Weight'
+                : algorithm === 'C2'
+                  ? 'Dyn Harm Guard'
+                  : 'Vibrato Protection'}
+            </span>
+            {algorithm === 'BC' ? (
+              <>
+                <div className="font-mono tabular-nums text-[12px] font-semibold text-[#38BDF8] mt-0.5">
+                  {(d.hybridBlendWeight * 100).toFixed(1)}%
+                </div>
+                <div className="font-mono tabular-nums text-[9.5px] text-[#8A8F98]">
+                  Unexpl {(d.hybridUnexplainedRoughness * 100).toFixed(0)}%
+                </div>
+              </>
+            ) : algorithm === 'C2' ? (
+              <>
+                <div className="font-mono tabular-nums text-[12px] font-semibold text-[#22C55E] mt-0.5">
+                  Col {d.c2HarmonicCollisionBins} · Obs {d.c2ObsoleteNotchBins}
+                </div>
+                <div className="font-mono tabular-nums text-[9.5px] text-[#8A8F98]">
+                  Res {d.c2MaxHarmonicResidualAttenDb.toFixed(2)} dB · Ons {(d.c2OnsetProtectionLevel * 100).toFixed(0)}%
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="font-mono tabular-nums text-[12px] font-semibold text-[#22C55E] mt-0.5">
+                  {(d.modeCVibratoProtectLevel * 100).toFixed(0)}%
+                </div>
+                <div className="font-mono tabular-nums text-[9.5px] text-[#8A8F98]">
+                  Depth ±{d.modeCVibratoDepthCents.toFixed(0)}c
+                </div>
+              </>
+            )}
           </div>
 
           <div className="bg-[#242629] px-3 py-1.5">

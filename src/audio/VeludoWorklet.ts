@@ -346,6 +346,16 @@ class VeludoWorkletProcessor extends AudioWorkletProcessor {
     sc[SCALAR_INDEX.modeCAffectedBinsPct] = d.modeCAffectedBinsPct;
     sc[SCALAR_INDEX.modeCMeanAttenDb] = d.modeCMeanAttenDb;
     sc[SCALAR_INDEX.modeCMaxAttenDb] = d.modeCMaxAttenDb;
+    sc[SCALAR_INDEX.spectralResolvability] = d.spectralResolvability;
+    sc[SCALAR_INDEX.resolvabilityF02] = d.resolvabilityF02;
+    sc[SCALAR_INDEX.resolvabilityF03] = d.resolvabilityF03;
+    sc[SCALAR_INDEX.lowResWarning] = d.lowResWarning ? 1 : 0;
+    sc[SCALAR_INDEX.c2HarmonicCollisionBins] = d.c2HarmonicCollisionBins;
+    sc[SCALAR_INDEX.c2MaxHarmonicResidualAttenDb] = d.c2MaxHarmonicResidualAttenDb;
+    sc[SCALAR_INDEX.c2ObsoleteNotchBins] = d.c2ObsoleteNotchBins;
+    sc[SCALAR_INDEX.c2OnsetProtectionLevel] = d.c2OnsetProtectionLevel;
+    sc[SCALAR_INDEX.hybridBlendWeight] = d.hybridBlendWeight;
+    sc[SCALAR_INDEX.hybridUnexplainedRoughness] = d.hybridUnexplainedRoughness;
 
     if (spectralBuf !== null) {
       const sp = new Float32Array(spectralBuf);

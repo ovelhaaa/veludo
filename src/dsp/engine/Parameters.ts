@@ -9,7 +9,7 @@ import { NoiseFloorBackendMode } from '../analysis/spectral/NoiseFloorBackend';
 import { SupportedFFTSize } from '../core/STFT';
 import { WindowType } from '../core/WindowFunctions';
 
-export type SweetnessAlgorithm = 'A' | 'B' | 'C';
+export type SweetnessAlgorithm = 'A' | 'B' | 'C' | 'C2' | 'BC';
 
 export interface VeludoParameters {
   // Expression
@@ -25,6 +25,10 @@ export interface VeludoParameters {
   vibratoProtect: number; // 0 .. 100 (%)
   latticeConfidence: number; // 0 .. 100 (%)
   maxAttenuationDb: number; // 0 .. 36 (dB)
+
+  // M2.3 Experimental Mode C2 & Hybrid BC Controls (ignored by Modes A, B, and original C)
+  resolvabilityGuard: number; // 0 .. 100 (%) low-register conservatism
+  hybridMixCap: number; // 0 .. 65 (%) conservative Mode B blend cap in Hybrid BC
 
   // Advanced
   harmonicTolerance: number; // 0 .. 100 (%)
@@ -61,6 +65,9 @@ export const DEFAULT_PARAMETERS: VeludoParameters = {
   vibratoProtect: 80,
   latticeConfidence: 60,
   maxAttenuationDb: 24,
+
+  resolvabilityGuard: 80,
+  hybridMixCap: 45,
 
   harmonicTolerance: 50,
   attackMs: 30,
@@ -102,7 +109,15 @@ export function sanitizeParameters(
   const fftSize: SupportedFFTSize =
     merged.fftSize === 1024 || merged.fftSize === 4096 ? merged.fftSize : 2048;
   const algorithm: SweetnessAlgorithm =
-    merged.algorithm === 'A' ? 'A' : merged.algorithm === 'C' ? 'C' : 'B';
+    merged.algorithm === 'A'
+      ? 'A'
+      : merged.algorithm === 'C'
+        ? 'C'
+        : merged.algorithm === 'C2'
+          ? 'C2'
+          : merged.algorithm === 'BC'
+            ? 'BC'
+            : 'B';
 
   return {
     amount: clamp(merged.amount, 0, 100),
@@ -116,6 +131,9 @@ export function sanitizeParameters(
     vibratoProtect: clamp(merged.vibratoProtect, 0, 100),
     latticeConfidence: clamp(merged.latticeConfidence, 0, 100),
     maxAttenuationDb: clamp(merged.maxAttenuationDb, 0, 36),
+
+    resolvabilityGuard: clamp(merged.resolvabilityGuard, 0, 100),
+    hybridMixCap: clamp(merged.hybridMixCap, 0, 65),
 
     harmonicTolerance: clamp(merged.harmonicTolerance, 0, 100),
     attackMs: clamp(merged.attackMs, 5, 200),

@@ -1,0 +1,163 @@
+{
+  "schema": "veludo-m23-vocal-corpus-v1",
+  "updatedAtIso": "2026-12-27T00:00:00.000Z",
+  "description": "Local real vocal evaluation corpus manifest template (M2.3 Section 9). Audio files are kept locally by the evaluator and never committed to this repository.",
+  "entries": [
+    {
+      "id": "vc_01_clean_female_vibrato",
+      "localFilename": "local_audio/01_clean_female_vibrato.wav",
+      "category": "clean_female_vibrato",
+      "pitchRangeHz": [220, 587],
+      "phonationType": "modal_clean_vibrato",
+      "roughnessPresence": "none",
+      "segments": [
+        { "label": "Sustained vibrato phrase", "startSec": 1.2, "endSec": 6.4, "focus": "Vibrato sideband transparency & clean pass-through" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Baseline transparency check; no roughness reduction should trigger."
+    },
+    {
+      "id": "vc_02_clean_male_vibrato",
+      "localFilename": "local_audio/02_clean_male_vibrato.wav",
+      "category": "clean_male_vibrato",
+      "pitchRangeHz": [110, 294],
+      "phonationType": "modal_clean_vibrato",
+      "roughnessPresence": "none",
+      "segments": [
+        { "label": "Baritone sustained vowel", "startSec": 0.8, "endSec": 5.5, "focus": "Low-mid harmonic integrity under vibrato" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Verify absence of metallic ringing or vibrato damping."
+    },
+    {
+      "id": "vc_03_breathy_intimate",
+      "localFilename": "local_audio/03_breathy_intimate.wav",
+      "category": "breathy_intimate",
+      "pitchRangeHz": [180, 440],
+      "phonationType": "breathy_aspiration",
+      "roughnessPresence": "none",
+      "segments": [
+        { "label": "Intimate breathy chorus", "startSec": 2.0, "endSec": 8.0, "focus": "Air / diffuse breath preservation" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Compare breath preservation across Mode B, C, C2, and BC."
+    },
+    {
+      "id": "vc_04_light_raspy",
+      "localFilename": "local_audio/04_light_raspy.wav",
+      "category": "light_natural_raspy",
+      "pitchRangeHz": [146, 392],
+      "phonationType": "light_rasp_edge",
+      "roughnessPresence": "light",
+      "segments": [
+        { "label": "Rasp onset on vowel", "startSec": 1.5, "endSec": 7.0, "focus": "Subtle smoothing without losing vocal identity" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Check over-processing risk."
+    },
+    {
+      "id": "vc_05_moderate_roughness",
+      "localFilename": "local_audio/05_moderate_roughness.wav",
+      "category": "moderate_roughness",
+      "pitchRangeHz": [130, 349],
+      "phonationType": "subharmonic_rough_pressed",
+      "roughnessPresence": "moderate",
+      "segments": [
+        { "label": "Sustained rough phrase", "startSec": 0.5, "endSec": 6.5, "focus": "Primary Sweetness roughness reduction target" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Core benchmark for Equal Amount vs Perceptually Matched protocols."
+    },
+    {
+      "id": "vc_06_heavy_growl_drive",
+      "localFilename": "local_audio/06_heavy_growl_drive.wav",
+      "category": "heavy_growl_drive",
+      "pitchRangeHz": [110, 330],
+      "phonationType": "ventricular_growl_aperiodic_mix",
+      "roughnessPresence": "heavy",
+      "segments": [
+        { "label": "Heavy drive climax", "startSec": 1.0, "endSec": 5.5, "focus": "Mixed periodic + aperiodic roughness (Mode B vs C2 vs BC)" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Key stress test for Hybrid BC hypothesis."
+    },
+    {
+      "id": "vc_07_vocal_fry_creaky",
+      "localFilename": "local_audio/07_vocal_fry_creaky.wav",
+      "category": "vocal_fry_creaky",
+      "pitchRangeHz": [55, 130],
+      "phonationType": "glottal_fry_period_doubling",
+      "roughnessPresence": "intermittent",
+      "segments": [
+        { "label": "Phrase onset fry", "startSec": 0.4, "endSec": 4.2, "focus": "Low-F0 period doubling & resolvability guard" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Compare FFT 2048 vs FFT 4096 behavior."
+    },
+    {
+      "id": "vc_08_low_register_bass",
+      "localFilename": "local_audio/08_low_register_bass.wav",
+      "category": "low_register_bass_baritone",
+      "pitchRangeHz": [65, 146],
+      "phonationType": "low_bass_modal_rough",
+      "roughnessPresence": "moderate",
+      "segments": [
+        { "label": "Low C2-D3 line", "startSec": 1.0, "endSec": 6.0, "focus": "Spectral resolvability limits below 100 Hz" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Check harmonic attenuation artifacts when F0 < 100 Hz."
+    },
+    {
+      "id": "vc_09_high_soprano_belt",
+      "localFilename": "local_audio/09_high_soprano_belt.wav",
+      "category": "high_register_soprano_belt",
+      "pitchRangeHz": [349, 880],
+      "phonationType": "high_belt_strong_formants",
+      "roughnessPresence": "light",
+      "segments": [
+        { "label": "High belt sustained note", "startSec": 1.0, "endSec": 5.0, "focus": "Upper-register formant integrity" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Ensure bandHighHz and harmonic classification remain clean."
+    },
+    {
+      "id": "vc_10_melisma_glissando",
+      "localFilename": "local_audio/10_melisma_glissando.wav",
+      "category": "melisma_glissando",
+      "pitchRangeHz": [196, 523],
+      "phonationType": "agile_pitch_transitions",
+      "roughnessPresence": "intermittent",
+      "segments": [
+        { "label": "Fast vocal run", "startSec": 0.6, "endSec": 5.4, "focus": "Mode C vs C2 dynamic harmonic protection on pitch jumps" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Listen for transient harmonic dropouts on fast note changes."
+    },
+    {
+      "id": "vc_11_spoken_sung_consonants",
+      "localFilename": "local_audio/11_spoken_sung_consonant_mix.wav",
+      "category": "spoken_sung_consonant_mix",
+      "pitchRangeHz": [120, 320],
+      "phonationType": "articulated_plosives_sibilants",
+      "roughnessPresence": "intermittent",
+      "segments": [
+        { "label": "Consonant-dense verse", "startSec": 0.5, "endSec": 7.5, "focus": "Transient/attack preservation & post-unvoiced recovery" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Verify sibilants and plosives remain crisp."
+    },
+    {
+      "id": "vc_12_room_reverb_comparison",
+      "localFilename": "local_audio/12_dry_vs_room_reverb.wav",
+      "category": "studio_dry_vs_room_reverb",
+      "pitchRangeHz": [146, 392],
+      "phonationType": "dry_and_ambience_vocal",
+      "roughnessPresence": "moderate",
+      "segments": [
+        { "label": "Dry vs natural room tail", "startSec": 0.5, "endSec": 8.0, "focus": "Reverb tail modulation & musical noise freedom" }
+      ],
+      "licenseOrProvenance": "User-supplied local recording / licensed vocal stem",
+      "notes": "Check for pumping or metallic reverb artifacts."
+    }
+  ]
+}

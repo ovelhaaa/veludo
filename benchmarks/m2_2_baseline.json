@@ -1,0 +1,41 @@
+{
+  "schema": "veludo-m22-baseline-v1",
+  "recordedAtIso": "2026-12-27T16:02:00.000Z",
+  "baselineMilestone": "M2.2",
+  "gitRepositoryPresent": false,
+  "referenceCommitNote": "Workspace container has no .git directory; baseline anchored by exact SHA-256 digests of all frozen M1.1 golden fixtures, M2.2 experimental fixtures, and benchmarks/m2_2_results.json.",
+  "verificationSummary": {
+    "typecheck": "PASS",
+    "vitestSuites": 8,
+    "vitestTests": 67,
+    "productionBuild": "PASS (VeludoWorklet 88.53 kB)",
+    "chromiumSmokeStage1": "PASS (Mode B & C)",
+    "chromiumSmokeStage2": "PASS (5 runs: B full/scalar/off 2048, C full 2048/4096)"
+  },
+  "m22KeyBenchmarks48k2048OO": {
+    "modeBMeanMs": 0.4165,
+    "modeCMeanMs": 0.5117,
+    "modeCDeltaMs": 0.0952,
+    "modeCRealtimeFactor": 15.8,
+    "modeC4096MeanMs": 1.0368
+  },
+  "fixtureSha256": {
+    "fixtures/golden/manifest.json": "f8be42be6293eff9bd0dd043dec53bcafe9c7484bd1201ae3576147e68406d1e",
+    "fixtures/golden/01_mode_a_period_tripling.json": "04f2763ccb0674bb4d8f86a73685ed0074c3476dbb053b2b9fc27763687af1c7",
+    "fixtures/golden/02_mode_b_period_tripling.json": "baa5813bdfff8fd474afa76e18d9b3cc4626056dab81a4d156922ea330758d9e",
+    "fixtures/golden/03_neutral_reconstruction.json": "1a3b2fd2fb68c5eef15aa4c950e6c5d4782d7df0b4af3ea3d54511fcc05dd5c7",
+    "fixtures/golden/04_delta_listen.json": "a4be3fe8d5acaa982f224fa251a62d84c31bb811d655726daad08c1495a43457",
+    "fixtures/golden/05_dry_wet_mix_50.json": "fc1a8b79d4ae3df08e6ddbb68ed7aac5eb892202ee1d26cf3d55bc29bf1ef9b2",
+    "fixtures/golden/06_stationary_harmonic_clean.json": "c53c9ba85aa0cfda146956776d710f241059905463091a791a0066ce124a3b52",
+    "fixtures/golden/07_time_varying_formant_phrase.json": "4db8145ad15d90d33606cedccdcdea6eda49591308a39813a38b24979ffd1a69",
+    "fixtures/golden/08_pause_recovery.json": "bdd8386ba9e2cbf6318121acf89d79f507f840ddfaa9b834b8fdb512eae4f2b9",
+    "fixtures/experimental/m2_2/manifest.json": "6f8f69e769237f48cebae9c2926bd03b78144ab181d44bdf41f9eecbaa3dc56c",
+    "fixtures/experimental/m2_2/01_mode_c_period_doubling.json": "7c4a670aceca6d8e901448a13a720b2e228061d952c55e7a9bcd8ab35dfaa373",
+    "fixtures/experimental/m2_2/02_mode_c_period_tripling.json": "3801ff335294555c18667006f91ba01b1da992ab5efac6c3f638e96412d1b101",
+    "fixtures/experimental/m2_2/03_mode_c_clean_vibrato.json": "ac782ba0b631c2d12af2472be5780d4e0fe9bdcefcc19c7016864ec1d189b303",
+    "fixtures/experimental/m2_2/04_mode_c_rough_vibrato.json": "9744b732618f3e5533a2acddc9aa87f71427a130699e296aa0285ab445c39f27",
+    "fixtures/experimental/m2_2/05_mode_c_breathy_voice.json": "0d9cff2ab82334ddd9b6d722a53dd3c852ef744ce41a9cb59f92b701b389c631",
+    "fixtures/experimental/m2_2/06_mode_c_voiced_unvoiced.json": "9067806f531cf9a3f4a2bf6cf45e4299078fd45f1f7a0a975d73cf31a228fa53",
+    "fixtures/experimental/m2_2/07_mode_c_rapid_pitch_shift.json": "1df6b6f1d154227cd1df35530bcacdff716769bd0f584683210b049536ac5fd8"
+  }
+}

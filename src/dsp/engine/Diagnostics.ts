@@ -30,12 +30,15 @@ export interface ModuleTimingsMs {
   transient: number;
   adaptive: number;
   transform: number;
-  // Mode C granular breakdown (0 when algorithm !== 'C')
+  // Mode C / C2 / Hybrid BC granular breakdown (0 when unused)
   cLattice: number;
   cTracker: number;
   cVibrato: number;
   cEvidence: number;
   cMask: number;
+  cResolvability: number;
+  c2Mask: number;
+  hybridBC: number;
 }
 
 export interface DiagnosticsSnapshot {
@@ -89,6 +92,18 @@ export interface DiagnosticsSnapshot {
   modeCAffectedBinsPct: number;
   modeCMeanAttenDb: number;
   modeCMaxAttenDb: number;
+
+  // M2.3 Low-Register Spectral Resolvability, Mode C2 Dynamic Protection & Hybrid BC
+  spectralResolvability: number;
+  resolvabilityF02: number;
+  resolvabilityF03: number;
+  lowResWarning: boolean;
+  c2HarmonicCollisionBins: number;
+  c2MaxHarmonicResidualAttenDb: number;
+  c2ObsoleteNotchBins: number;
+  c2OnsetProtectionLevel: number;
+  hybridBlendWeight: number;
+  hybridUnexplainedRoughness: number;
 
   // Real-Time Performance & Metering (explicitly separated software estimates vs deadlines)
   latencySamples: number;
@@ -218,6 +233,17 @@ export function createDiagnosticsSnapshot(
     modeCAffectedBinsPct: 0,
     modeCMeanAttenDb: 0,
     modeCMaxAttenDb: 0,
+
+    spectralResolvability: 1,
+    resolvabilityF02: 1,
+    resolvabilityF03: 1,
+    lowResWarning: false,
+    c2HarmonicCollisionBins: 0,
+    c2MaxHarmonicResidualAttenDb: 0,
+    c2ObsoleteNotchBins: 0,
+    c2OnsetProtectionLevel: 0,
+    hybridBlendWeight: 0,
+    hybridUnexplainedRoughness: 0,
 
     latencySamples: fftSize,
     latencyMs: (fftSize / sampleRate) * 1000.0,

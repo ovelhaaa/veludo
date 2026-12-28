@@ -282,9 +282,12 @@ export const SpectrumAnalyzer: React.FC<SpectrumAnalyzerProps> = ({
         ctx.stroke();
       }
 
-      // 4. Harmonic Protection Zones (Mode C), Harmonic Peaks & Sub-Harmonic / Candidate Peaks
+      // 4. Harmonic Protection Zones (Mode C / C2 / BC), Harmonic Peaks & Sub-Harmonic / Candidate Peaks
       if (drawPk) {
-        const isModeC = bandRef.current.algorithm === 'C';
+        const isModeC =
+          bandRef.current.algorithm === 'C' ||
+          bandRef.current.algorithm === 'C2' ||
+          bandRef.current.algorithm === 'BC';
 
         // Dynamic Harmonic Protection Zones (Mode C)
         if (isModeC && diag.harmonicProtCount > 0) {
