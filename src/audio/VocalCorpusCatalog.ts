@@ -1,13 +1,23 @@
 /**
- * VocalCorpusCatalog — Local Real Vocal Corpus Manifest & Honest Session Aggregator (M2.3 Section 9).
+ * VocalCorpusCatalog — Local Real Vocal Corpus Manifest & Honest Session Aggregator (M2.3 -> M2.4).
  *
  * Strictly local-only (zero external network services, zero AI evaluation, zero copyrighted audio
  * bundled in the repository, zero fabricated human scores).
+ *
+ * M2.4 upgrades:
+ *  - Accepts both historical v2 (`veludo-m23-blind-listening-v2`) and v3 (`veludo-m24-blind-listening-v3`) records.
+ *  - Distinguishes `completeTrials` vs `partialTrials` so partial sessions never masquerade as complete comparisons.
+ *  - Tracks protocols explicitly by `ProtocolInterpretation`, keeping historical `matched_attenuation`
+ *    strictly separated as `legacy_matched_attenuation_delta_rms` (never conflated with sub-harmonic attenuation).
+ *  - Excludes any invalid rating on an unheard candidate from aggregated criterion statistics.
  */
 
 import { SweetnessAlgorithm } from '../dsp/engine/Parameters';
 import {
-  BlindTrialRecordV2,
+  AuditionTarget,
+  BlindTrialRecord,
+  normalizeBlindTrialRecord,
+  ProtocolInterpretation,
   RATING_CRITERIA_V2,
   RatingCriterionKey,
   SlotKey,
@@ -81,18 +91,25 @@ export interface CriterionSummary {
 export interface AlgorithmAggregateSummary {
   readonly algorithm: SweetnessAlgorithm;
   readonly appearances: number;
+  readonly completeTrialAppearances: number;
+  readonly partialTrialAppearances: number;
   readonly auditionedCount: number;
   readonly preferenceWins: number;
+  readonly completeTrialPreferenceWins: number;
   readonly criteria: Record<RatingCriterionKey, CriterionSummary>;
 }
 
 export interface AggregatedListeningReport {
   readonly totalTrials: number;
+  readonly completeTrials: number;
+  readonly partialTrials: number;
   readonly uniqueSources: number;
   readonly uniqueEvaluators: number;
   readonly tieCount: number;
   readonly originalWinCount: number;
   readonly noPreferenceCount: number;
+  readonly excludedUnheardRatingCount: number;
+  readonly byProtocolInterpretation: Record<ProtocolInterpretation, number>;
   readonly insufficientSampleWarning: boolean;
   readonly methodologyNote: string;
   readonly byAlgorithm: Partial<Record<SweetnessAlgorithm, AlgorithmAggregateSummary>>;
@@ -114,9 +131,10 @@ export function validateCorpusManifest(raw: unknown): VocalCorpusManifest {
     if (typeof e.id !== 'string' || !e.id.trim()) {
       throw new Error(`Corpus entry #${idx} is missing a valid string id.`);
     }
-    const pr = Array.isArray(e.pitchRangeHz) && e.pitchRangeHz.length === 2
-      ? ([Number(e.pitchRangeHz[0]) || 80, Number(e.pitchRangeHz[1]) || 400] as const)
-      : ([80, 400] as const);
+    const pr =
+      Array.isArray(e.pitchRangeHz) && e.pitchRangeHz.length === 2
+        ? ([Number(e.pitchRangeHz[0]) || 80, Number(e.pitchRangeHz[1]) || 400] as const)
+        : ([80, 400] as const);
     const segments: CorpusSegmentOfInterest[] = Array.isArray(e.segments)
       ? e.segments.map((s) => {
           const seg = s as Record<string, unknown>;
@@ -134,7 +152,8 @@ export function validateCorpusManifest(raw: unknown): VocalCorpusManifest {
       category: (e.category as VocalCorpusCategory) ?? 'moderate_roughness',
       pitchRangeHz: pr,
       phonationType: String(e.phonationType ?? 'unspecified'),
-      roughnessPresence: (e.roughnessPresence as VocalCorpusEntry['roughnessPresence']) ?? 'moderate',
+      roughnessPresence:
+        (e.roughnessPresence as VocalCorpusEntry['roughnessPresence']) ?? 'moderate',
       segments,
       licenseOrProvenance: String(e.licenseOrProvenance ?? 'user-local'),
       notes: String(e.notes ?? ''),
@@ -156,24 +175,40 @@ function medianOf(sorted: number[]): number | null {
 }
 
 /**
- * Aggregates real local BlindListening V2 trials strictly over explicitly rated non-null entries.
- * Never fabricates responses, never replaces missing values with 3, and explicitly flags low N.
+ * Aggregates real local BlindListening trials (v2 and v3) strictly over explicitly rated,
+ * audition-verified non-null entries. Never fabricates responses, never replaces missing
+ * values with 3, separates complete vs partial trials, and keeps historical Delta RMS trials
+ * strictly separate from sub-harmonic attenuation calibration.
  */
 export function aggregateListeningSessions(
-  trials: ReadonlyArray<BlindTrialRecordV2>
+  trials: ReadonlyArray<BlindTrialRecord>
 ): AggregatedListeningReport {
   const sources = new Set<string>();
   const evaluators = new Set<string>();
+  let completeTrials = 0;
+  let partialTrials = 0;
   let tieCount = 0;
   let originalWinCount = 0;
   let noPreferenceCount = 0;
+  let excludedUnheardRatingCount = 0;
+
+  const byProtocolInterpretation: Record<ProtocolInterpretation, number> = {
+    equal_amount: 0,
+    matched_subharmonic_attenuation: 0,
+    matched_delta_energy: 0,
+    perceptually_matched: 0,
+    legacy_matched_attenuation_delta_rms: 0,
+  };
 
   const buckets = new Map<
     SweetnessAlgorithm,
     {
       appearances: number;
+      completeTrialAppearances: number;
+      partialTrialAppearances: number;
       auditionedCount: number;
       preferenceWins: number;
+      completeTrialPreferenceWins: number;
       values: Record<RatingCriterionKey, number[]>;
       missing: Record<RatingCriterionKey, number>;
     }
@@ -188,17 +223,32 @@ export function aggregateListeningSessions(
         values[c.key] = [];
         missing[c.key] = 0;
       }
-      b = { appearances: 0, auditionedCount: 0, preferenceWins: 0, values, missing };
+      b = {
+        appearances: 0,
+        completeTrialAppearances: 0,
+        partialTrialAppearances: 0,
+        auditionedCount: 0,
+        preferenceWins: 0,
+        completeTrialPreferenceWins: 0,
+        values,
+        missing,
+      };
       buckets.set(algo, b);
     }
     return b;
   };
 
-  for (const trial of trials) {
+  for (const rawTrial of trials) {
+    const trial = normalizeBlindTrialRecord(rawTrial);
     sources.add(trial.snapshot.sourceId || trial.snapshot.sourceLabel);
     if (trial.evaluatorId.trim()) {
       evaluators.add(trial.evaluatorId.trim());
     }
+    byProtocolInterpretation[trial.protocolInterpretation] += 1;
+
+    const isComplete = trial.completeness === 'complete';
+    if (isComplete) completeTrials++;
+    else partialTrials++;
 
     if (trial.overallPreference === null) {
       noPreferenceCount++;
@@ -208,20 +258,39 @@ export function aggregateListeningSessions(
       originalWinCount++;
     }
 
+    const heardSet = new Set<AuditionTarget>(
+      trial.exposureByTarget
+        ? (['original', 'X', 'Y', 'Z'] as AuditionTarget[]).filter(
+            (t) => trial.exposureByTarget![t].totalMs > 0
+          )
+        : trial.auditionedTargets
+    );
+
     for (const slot of ['X', 'Y', 'Z'] as SlotKey[]) {
       const algo = trial.snapshot.mapping[slot];
       const b = getBucket(algo);
       b.appearances++;
-      if (trial.auditionedTargets.includes(slot)) {
+      if (isComplete) b.completeTrialAppearances++;
+      else b.partialTrialAppearances++;
+
+      const slotHeard = heardSet.has(slot);
+      if (slotHeard) {
         b.auditionedCount++;
       }
-      if (trial.overallPreference === slot) {
+      if (trial.overallPreference === slot && slotHeard) {
         b.preferenceWins++;
+        if (isComplete) {
+          b.completeTrialPreferenceWins++;
+        }
       }
       const r = trial.ratings[slot];
       for (const c of RATING_CRITERIA_V2) {
         const val = r[c.key];
         if (val === null || val === undefined || !Number.isFinite(val)) {
+          b.missing[c.key]++;
+        } else if (!slotHeard) {
+          // Guard against contaminated historical records containing ratings on unheard slots
+          excludedUnheardRatingCount++;
           b.missing[c.key]++;
         } else {
           b.values[c.key].push(val);
@@ -246,27 +315,34 @@ export function aggregateListeningSessions(
     byAlgorithm[algo] = {
       algorithm: algo,
       appearances: b.appearances,
+      completeTrialAppearances: b.completeTrialAppearances,
+      partialTrialAppearances: b.partialTrialAppearances,
       auditionedCount: b.auditionedCount,
       preferenceWins: b.preferenceWins,
+      completeTrialPreferenceWins: b.completeTrialPreferenceWins,
       criteria,
     };
   }
 
-  const insufficientSampleWarning = trials.length < 10;
+  const insufficientSampleWarning = completeTrials < 10;
   const methodologyNote =
     trials.length === 0
       ? 'No human listening trials recorded yet. Perceptual superiority remains unverified until real blind listening sessions are completed.'
       : insufficientSampleWarning
-        ? `Small sample size (N=${trials.length} trials). Descriptive summary only — insufficient for statistical significance claims.`
-        : `Aggregated from N=${trials.length} locally recorded human blind trials across ${sources.size} source(s).`;
+        ? `Small sample size (N=${trials.length} total: ${completeTrials} complete, ${partialTrials} partial). Descriptive summary only — insufficient for statistical significance claims.`
+        : `Aggregated from N=${trials.length} locally recorded human blind trials (${completeTrials} complete, ${partialTrials} partial) across ${sources.size} source(s).`;
 
   return {
     totalTrials: trials.length,
+    completeTrials,
+    partialTrials,
     uniqueSources: sources.size,
     uniqueEvaluators: evaluators.size,
     tieCount,
     originalWinCount,
     noPreferenceCount,
+    excludedUnheardRatingCount,
+    byProtocolInterpretation,
     insufficientSampleWarning,
     methodologyNote,
     byAlgorithm,

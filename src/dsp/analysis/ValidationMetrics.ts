@@ -872,3 +872,287 @@ export function evaluateDynamicTransition(
   };
 }
 
+export interface DynamicTransitionAudioReport {
+  algorithm: SweetnessAlgorithm;
+  sampleRate: number;
+  fftSize: number;
+  postJumpF0: number;
+  /** Fixed STFT overlap-add latency (ms), compensated before audio-domain comparison. */
+  algorithmicLatencyMs: number;
+  /** Time (ms) from jump until STFT-frame pitch tracker locks within 50 cents of postJumpF0. */
+  pitchDetectionLagMs: number;
+  /** Spectral mask recovery time (ms) from evaluateDynamicTransition (internal mask domain). */
+  maskRecoveryMs: number;
+  /** Peak mask attenuation (dB) on newly arrived harmonics (internal mask domain). */
+  maskPeakNewHarmonicAttenDb: number;
+  /** Peak reconstructed-audio attenuation (dB) of the new fundamental (m=1) over [5..120 ms]. */
+  audioPeakFundamentalAttenDb: number;
+  /** Mean reconstructed-audio attenuation (dB) of the new fundamental (m=1) over [5..60 ms]. */
+  audioMeanFundamentalAttenDb60ms: number;
+  /** Peak reconstructed-audio attenuation (dB) across primary harmonics (m=1..5) over [5..120 ms]. */
+  audioPeakPrimaryHarmonicAttenDb: number;
+  /** Mean reconstructed-audio attenuation (dB) across primary harmonics (m=1..5) over [5..60 ms]. */
+  audioMeanPrimaryHarmonicAttenDb60ms: number;
+  /** Reconstructed-audio envelope recovery time (ms) for fundamental (m=1) to remain within 0.5 dB of dry. */
+  audioFundamentalRecoveryMs: number;
+  /** Reconstructed-audio envelope recovery time (ms) for primary harmonics (m=1..5) to remain within 0.5 dB. */
+  audioPrimaryHarmonicsRecoveryMs: number;
+  /** New-note attack level alteration (dB, wet vs dry RMS) during [0..25 ms] post-jump. */
+  attackAlterationDb: number;
+  /** Localized waveform RMS error relative to dry signal (dB) over [0..60 ms] post-jump. */
+  transitionRmsErrorDb: number;
+  /** Absolute residual difference RMS (dBFS) over [0..60 ms] post-jump. */
+  residualDifferenceEnergyDb: number;
+  /** Ratio of max second-difference discontinuity (wet / dry) across [-5..+40 ms] around jump. */
+  clickDiscontinuityRatio: number;
+  /** Sampled instantaneous fundamental gain curve (dB, negative = dip) at 1 ms steps over [5..120 ms]. */
+  fundamentalGainCurveDb: number[];
+}
+
+/**
+ * Evaluates dynamic harmonic protection directly in the **reconstructed output audio**
+ * (latency-compensated) after a pitch jump to `postJumpF0` at `jumpTimeSec` (M2.4 Section 6).
+ *
+ * Uses Hann-windowed synchronous quadrature demodulation at `m * postJumpF0` (m = 1..5)
+ * stepped every 1 ms so internal mask recovery, reconstructed-audio envelope recovery,
+ * pitch-detection lag, and algorithmic latency are reported as four strictly separate quantities.
+ */
+export function evaluateDynamicTransitionAudioDomain(
+  samples: Float32Array,
+  sampleRate: number,
+  params: Partial<VeludoParameters>,
+  jumpTimeSec: number,
+  postJumpF0: number,
+  evaluationWindowMs: number = 120
+): DynamicTransitionAudioReport {
+  const cleanParams: Partial<VeludoParameters> = {
+    ...params,
+    bypass: false,
+    deltaListen: false,
+    levelMatch: false,
+    mix: 100,
+    outputGainDb: 0,
+  };
+
+  // 1. Mask-domain baseline + pitch-detection lag
+  const maskReport = evaluateDynamicTransition(
+    samples,
+    sampleRate,
+    cleanParams,
+    jumpTimeSec,
+    postJumpF0
+  );
+
+  // 2. Render latency-compensated reconstructed audio + measure pitch-detection lag cleanly
+  const engine = new VeludoEngine(sampleRate, cleanParams);
+  engine.setParameters(cleanParams, true);
+  const latency = engine.latencySamples;
+  const fftSize = engine.fftSize;
+  const hopSize = engine.hopSize;
+  const algorithmicLatencyMs = (latency / sampleRate) * 1000.0;
+
+  const paddedIn = new Float32Array(samples.length + latency);
+  paddedIn.set(samples, 0);
+  const rawOut = new Float32Array(paddedIn.length);
+
+  let pitchLockMs = evaluationWindowMs;
+  let pitchLocked = false;
+  for (let off = 0; off < paddedIn.length; off += hopSize) {
+    const count = Math.min(hopSize, paddedIn.length - off);
+    engine.processBlock(
+      paddedIn.subarray(off, off + count),
+      rawOut.subarray(off, off + count),
+      count
+    );
+    if (!pitchLocked) {
+      const centerSec = (off + count - (fftSize >>> 1)) / sampleRate;
+      const dtMs = (centerSec - jumpTimeSec) * 1000.0;
+      if (dtMs >= 0 && dtMs <= evaluationWindowMs) {
+        const f0 = engine.diagnostics.f0;
+        if (f0 > 0) {
+          const cents = Math.abs(1200.0 * Math.log2(f0 / postJumpF0));
+          if (cents <= 50.0) {
+            pitchLockMs = dtMs;
+            pitchLocked = true;
+          }
+        }
+      }
+    }
+  }
+
+  const wetAligned = rawOut.subarray(latency, latency + samples.length);
+  const jumpSample = Math.round(jumpTimeSec * sampleRate);
+
+  // 3. Synchronous quadrature demodulation over 2.5 cycles of postJumpF0 (Hann-weighted)
+  const cyclesWindow = 2.5;
+  const winLen = Math.max(32, Math.round((cyclesWindow / postJumpF0) * sampleRate));
+  const halfWin = winLen >>> 1;
+  const hann = new Float64Array(winLen);
+  for (let i = 0; i < winLen; i++) {
+    hann[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / Math.max(1, winLen - 1)));
+  }
+
+  const harmonics: number[] = [];
+  for (let m = 1; m <= 5; m++) {
+    const f = m * postJumpF0;
+    if (f <= 3500 && f < sampleRate * 0.44) {
+      harmonics.push(m);
+    }
+  }
+
+  const startMs = Math.max(5, Math.ceil((halfWin / sampleRate) * 1000.0));
+  const endMs = Math.max(
+    startMs + 1,
+    Math.min(
+      evaluationWindowMs,
+      Math.floor(((samples.length - halfWin - 1 - jumpSample) / sampleRate) * 1000.0)
+    )
+  );
+
+  const fundamentalGainCurveDb: number[] = [];
+  const fundAttPerMs: Array<{ dtMs: number; attDb: number }> = [];
+  const primWorstAttPerMs: Array<{ dtMs: number; attDb: number }> = [];
+
+  let peakFundAtt = 0.0;
+  let sumFundAtt60 = 0.0;
+  let cntFund60 = 0;
+  let peakPrimAtt = 0.0;
+  let sumPrimAtt60 = 0.0;
+  let cntPrim60 = 0;
+
+  for (let dtMs = startMs; dtMs <= endMs; dtMs++) {
+    const center = jumpSample + Math.round((dtMs * 0.001) * sampleRate);
+    const wStart = center - halfWin;
+    if (wStart < 0 || wStart + winLen > samples.length) break;
+
+    let frameWorstPrimAtt = 0.0;
+    let fundGainDb = 0.0;
+    let fundAttDb = 0.0;
+
+    for (let hIdx = 0; hIdx < harmonics.length; hIdx++) {
+      const m = harmonics[hIdx];
+      const omega = (2.0 * Math.PI * m * postJumpF0) / sampleRate;
+      let rx = 0.0;
+      let ix = 0.0;
+      let ry = 0.0;
+      let iy = 0.0;
+      for (let i = 0; i < winLen; i++) {
+        const w = hann[i];
+        const phase = omega * i;
+        const c = Math.cos(phase) * w;
+        const s = Math.sin(phase) * w;
+        const xv = samples[wStart + i];
+        const yv = wetAligned[wStart + i];
+        rx += xv * c;
+        ix += xv * s;
+        ry += yv * c;
+        iy += yv * s;
+      }
+      const magX = Math.hypot(rx, ix);
+      const magY = Math.hypot(ry, iy);
+      if (magX < 1e-6) continue;
+      const gainDb = 20.0 * Math.log10(Math.max(1e-6, magY / magX));
+      const attDb = gainDb < 0.0 ? -gainDb : 0.0;
+
+      if (m === 1) {
+        fundGainDb = gainDb;
+        fundAttDb = attDb;
+        if (attDb > peakFundAtt) peakFundAtt = attDb;
+        if (dtMs <= 60) {
+          sumFundAtt60 += attDb;
+          cntFund60++;
+        }
+      }
+      if (attDb > frameWorstPrimAtt) frameWorstPrimAtt = attDb;
+      if (attDb > peakPrimAtt) peakPrimAtt = attDb;
+      if (dtMs <= 60) {
+        sumPrimAtt60 += attDb;
+        cntPrim60++;
+      }
+    }
+
+    fundamentalGainCurveDb.push(fundGainDb);
+    fundAttPerMs.push({ dtMs, attDb: fundAttDb });
+    primWorstAttPerMs.push({ dtMs, attDb: frameWorstPrimAtt });
+  }
+
+  // Sustained envelope recovery: earliest dtMs after which attenuation remains <= 0.5 dB
+  const findSustainedRecoveryMs = (series: Array<{ dtMs: number; attDb: number }>): number => {
+    if (series.length === 0) return evaluationWindowMs;
+    let lastViolationIdx = -1;
+    for (let i = 0; i < series.length; i++) {
+      if (series[i].attDb > 0.5) {
+        lastViolationIdx = i;
+      }
+    }
+    if (lastViolationIdx < 0) return series[0].dtMs;
+    if (lastViolationIdx + 1 >= series.length) return evaluationWindowMs;
+    return series[lastViolationIdx + 1].dtMs;
+  };
+
+  const audioFundamentalRecoveryMs = findSustainedRecoveryMs(fundAttPerMs);
+  const audioPrimaryHarmonicsRecoveryMs = findSustainedRecoveryMs(primWorstAttPerMs);
+
+  // 4. New-note attack alteration [0..25 ms] & transition RMS error [0..60 ms]
+  const attackEnd = Math.min(samples.length, jumpSample + Math.round(0.025 * sampleRate));
+  let attDrySq = 0.0;
+  let attWetSq = 0.0;
+  for (let i = jumpSample; i < attackEnd; i++) {
+    attDrySq += samples[i] * samples[i];
+    attWetSq += wetAligned[i] * wetAligned[i];
+  }
+  const attackAlterationDb =
+    attDrySq > 1e-12 ? 10.0 * Math.log10(Math.max(1e-12, attWetSq) / attDrySq) : 0.0;
+
+  const transEnd = Math.min(samples.length, jumpSample + Math.round(0.060 * sampleRate));
+  let drySq60 = 0.0;
+  let diffSq60 = 0.0;
+  const transCount = Math.max(1, transEnd - jumpSample);
+  for (let i = jumpSample; i < transEnd; i++) {
+    const xv = samples[i];
+    const dv = wetAligned[i] - xv;
+    drySq60 += xv * xv;
+    diffSq60 += dv * dv;
+  }
+  const transitionRmsErrorDb =
+    drySq60 > 1e-12 ? 10.0 * Math.log10(Math.max(1e-15, diffSq60) / drySq60) : -140.0;
+  const residualDifferenceEnergyDb =
+    diffSq60 > 1e-15 ? 10.0 * Math.log10(diffSq60 / transCount) : -150.0;
+
+  // 5. Click / discontinuity metric across [-5 ms .. +40 ms] around jump (max |Δ²y| / max |Δ²x|)
+  const discStart = Math.max(2, jumpSample - Math.round(0.005 * sampleRate));
+  const discEnd = Math.min(samples.length, jumpSample + Math.round(0.040 * sampleRate));
+  let maxD2X = 0.0;
+  let maxD2Y = 0.0;
+  for (let i = discStart; i < discEnd; i++) {
+    const d2x = Math.abs(samples[i] - 2.0 * samples[i - 1] + samples[i - 2]);
+    const d2y = Math.abs(wetAligned[i] - 2.0 * wetAligned[i - 1] + wetAligned[i - 2]);
+    if (d2x > maxD2X) maxD2X = d2x;
+    if (d2y > maxD2Y) maxD2Y = d2y;
+  }
+  const clickDiscontinuityRatio = maxD2X > 1e-6 ? maxD2Y / maxD2X : 1.0;
+
+  return {
+    algorithm: (cleanParams.algorithm ?? 'B') as SweetnessAlgorithm,
+    sampleRate,
+    fftSize,
+    postJumpF0,
+    algorithmicLatencyMs,
+    pitchDetectionLagMs: pitchLockMs,
+    maskRecoveryMs: maskReport.recoveryMs,
+    maskPeakNewHarmonicAttenDb: maskReport.peakNewHarmonicAttenDb,
+    audioPeakFundamentalAttenDb: peakFundAtt,
+    audioMeanFundamentalAttenDb60ms: cntFund60 > 0 ? sumFundAtt60 / cntFund60 : 0.0,
+    audioPeakPrimaryHarmonicAttenDb: peakPrimAtt,
+    audioMeanPrimaryHarmonicAttenDb60ms: cntPrim60 > 0 ? sumPrimAtt60 / cntPrim60 : 0.0,
+    audioFundamentalRecoveryMs,
+    audioPrimaryHarmonicsRecoveryMs,
+    attackAlterationDb,
+    transitionRmsErrorDb,
+    residualDifferenceEnergyDb,
+    clickDiscontinuityRatio,
+    fundamentalGainCurveDb,
+  };
+}
+
+

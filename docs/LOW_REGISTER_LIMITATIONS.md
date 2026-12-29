@@ -29,7 +29,9 @@ With a Kaiser ($\beta = 6$) analysis window (effective two-peak separation width
 
 ---
 
-## 2. Measured Low-Register Matrix (`f0/3` Formant Vowel, `minPitchHz = 45 Hz`, Mode C2)
+## 2. Measured Low-Register Matrix (`f0/3` Formant Vowel, `minPitchHz = 50 Hz` canonical floor, Mode C2)
+
+*(Note: `sanitizeParameters` in `src/dsp/engine/Parameters.ts` and `contracts/parameters.v1.json` enforces the canonical clamp `minPitchHz ∈ [50, 250] Hz`; any lower requested value such as `45 Hz` is clamped deterministically to `50 Hz`.)*
 
 From `benchmarks/m2_3_results.json`:
 
@@ -61,6 +63,20 @@ Primary harmonic delta remained between `-0.04 dB` and `+0.10 dB` across **every
 ## 3. Architectural Policy & Operational Guidance
 
 1. **No Automatic FFT Switching**: Changing `fftSize` alters STFT latency (`N` samples) and triggers structural audio reallocation. VELUDO **never** switches FFT size automatically during live playback; instead, `SpectralResolvability` exposes a real-time `lowResolutionWarning` badge in `DiagnosticsBar` and scales candidate evidence conservatively via `resolvabilityGuard`.
-2. **Bass / Low Baritone Voices (`< 130 Hz`)**: Users processing bass vocals, growl, or low baritone passages at 44.1/48 kHz should explicitly select **FFT 4096** (latency ~85 ms @ 48 kHz, validated real-time safe under O/O backends with `17.9× RT` in Node and clean Chromium AudioWorklet streaming) and lower `minPitchHz` to `45–55 Hz`.
-3. **96 kHz Limitation**: At 96 kHz, FFT 4096 has the exact same bin width (`23.44 Hz`) as 48 kHz / FFT 2048. Processing bass voices `< 130 Hz` at 96 kHz with surgical `f0/3` selectivity would require FFT 8192 (deferred to future C++ / VST3 work if needed).
+2. **Bass / Low Baritone Voices (`< 130 Hz`)**: Users processing bass vocals, growl, or low baritone passages at 44.1/48 kHz should explicitly select **FFT 4096** (latency ~85 ms @ 48 kHz, validated real-time safe under O/O backends with `17.9× RT` in Node and clean Chromium AudioWorklet streaming) and lower `minPitchHz` to **`50–55 Hz`** (`50 Hz` is the canonical sanitized floor per `contracts/parameters.v1.json`).
+3. **96 kHz Limitation**: At 96 kHz, FFT 4096 has the exact same bin width (`23.44 Hz`) as 48 kHz / FFT 2048. Processing bass voices `< 130 Hz` at 96 kHz with surgical `f0/3` selectivity would require FFT 8192 (explicitly deferred to post-M3 evaluation).
 4. **Below ~75 Hz (`f0/3` Period Tripling)**: Even at 48 kHz / FFT 4096, `f0/3` spacing at 55–65 Hz is `1.56–1.85 bins`. Although YIN locks accurately to `-0.1c / +0.7c`, `Mode C2` conservatively holds back `f0/3` notching to preserve fundamental warmth rather than risking harmonic cancellation.
+
+---
+
+## 4. Operational Quality / Latency Profiles (M2.4 / M3 Plugin Guidance)
+
+Rather than implementing automatic FFT switching or multiresolution STFT inside the frozen DSP core, VELUDO standardizes three explicit user-selectable structural profiles:
+
+| Profile | `fftSize` | PDC Latency @ 48 kHz | $\Delta f$ @ 48 kHz | Recommended Use Case |
+| --- | :---: | ---: | ---: | --- |
+| **Low Latency** | `1024` | `21.3 ms` | `46.88 Hz` | Live tracking / vocal monitoring, higher voices (`f0 >= 270 Hz` for clean `f0/2` separation) |
+| **Studio Default** | `2048` | `42.7 ms` | `23.44 Hz` | General vocal mixing & post-production (default; clean `f0/2 >= 135 Hz`, `f0/3 >= 202 Hz`) |
+| **High Resolution** | `4096` | `85.3 ms` | `11.72 Hz` | Low baritone / bass vocals (`< 130 Hz`) and surgical `f0/3` separation (`>= 101 Hz`) |
+
+*Deferred scope*: `FFT 8192` (for 96 kHz bass vocals) and dual-rate / multiresolution STFT are intentionally **not** part of M2.4 or M3 Phase 1 and remain deferred to post-M3 research.

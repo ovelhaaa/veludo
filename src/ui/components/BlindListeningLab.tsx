@@ -30,15 +30,20 @@ import { AudioEngine } from '../../audio/AudioEngine';
 import {
   AuditionTarget,
   BlindProtocol,
-  BlindTrialRecordV2,
+  BlindTrialRecord,
+  BlindTrialRecordV3,
+  createEmptySessionExposureMap,
   createEmptyTrialRatings,
   DeltaMode,
   exportTrialsToCsv,
+  interpretProtocol,
+  normalizeBlindTrialRecord,
   prepareBlindSession,
   PreparedBlindSession,
   RATING_CRITERIA_V2,
   RatingCriterionKey,
   resolvePlaybackKey,
+  SessionExposureMap,
   SlotKey,
   SlotRatingsV2,
   SynchronizedAuditionTransport,
@@ -109,7 +114,7 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
   }
 
   // Configuration state (changes invalidate active session cleanly)
-  const [candidateSetKey, setCandidateSetKey] = useState<CandidateSetKey>('ABC');
+  const [candidateSetKey, setCandidateSetKey] = useState<CandidateSetKey>('BCC2');
   const [protocol, setProtocol] = useState<BlindProtocol>('equal_amount');
   const [levelMatch, setLevelMatch] = useState(true);
   const [customAmounts, setCustomAmounts] = useState<Record<SweetnessAlgorithm, number>>({
@@ -138,29 +143,37 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
   const [deltaMode, setDeltaMode] = useState<DeltaMode>('dsp');
   const [playheadSec, setPlayheadSec] = useState(0);
 
-  // Evaluation state (explicitly null / "Not evaluated" by default!)
-  const [auditionedTargets, setAuditionedTargets] = useState<Set<AuditionTarget>>(() => new Set());
-  const [auditionedDeltaModes, setAuditionedDeltaModes] = useState<Set<DeltaMode>>(() => new Set());
+  // Evaluation state (explicitly null / "Not evaluated" by default; exposure driven strictly by active playback!)
+  const [exposureByTarget, setExposureByTarget] = useState<SessionExposureMap>(
+    createEmptySessionExposureMap
+  );
   const [ratings, setRatings] = useState<Record<SlotKey, SlotRatingsV2>>(createEmptyTrialRatings);
   const [overallPref, setOverallPref] = useState<AuditionTarget | 'tie' | null>(null);
   const [notes, setNotes] = useState('');
   const [evaluatorId, setEvaluatorId] = useState('');
   const [revealed, setRevealed] = useState(false);
 
-  // Local corpus & saved trials
+  // Local corpus & saved trials (supports both v2 historical & v3 M2.4 records)
   const [corpusManifest, setCorpusManifest] = useState<VocalCorpusManifest | null>(null);
   const [selectedCorpusEntryId, setSelectedCorpusEntryId] = useState('');
   const [corpusError, setCorpusError] = useState('');
   const [showCorpusPanel, setShowCorpusPanel] = useState(false);
 
-  const [trials, setTrials] = useState<BlindTrialRecordV2[]>(() => {
+  const [trials, setTrials] = useState<BlindTrialRecord[]>(() => {
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY_V2);
-      return saved ? (JSON.parse(saved) as BlindTrialRecordV2[]) : [];
+      return saved ? (JSON.parse(saved) as BlindTrialRecord[]) : [];
     } catch {
       return [];
     }
   });
+
+  const syncExposureFromTransport = useCallback(() => {
+    const tr = transportRef.current;
+    if (tr) {
+      setExposureByTarget(tr.getExposureSnapshot());
+    }
+  }, []);
 
   // Sync source duration whenever sourceLabel changes
   useEffect(() => {
@@ -174,6 +187,7 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     setSession(null);
     setIsPlaying(false);
     setPlayheadSec(0);
+    setExposureByTarget(createEmptySessionExposureMap());
   }, [audioEngine, sourceLabel]);
 
   // Dispose Web Audio backend on unmount
@@ -184,18 +198,19 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     };
   }, []);
 
-  // Poll playhead position smoothly while playing
+  // Poll playhead position and live listening exposure smoothly while playing
   useEffect(() => {
     if (!isPlaying) return;
     const id = window.setInterval(() => {
       const tr = transportRef.current;
       if (tr) {
         setPlayheadSec(tr.getCurrentPositionSec());
+        setExposureByTarget(tr.getExposureSnapshot());
         if (!tr.getIsPlaying()) {
           setIsPlaying(false);
         }
       }
-    }, 50);
+    }, 60);
     return () => window.clearInterval(id);
   }, [isPlaying]);
 
@@ -278,27 +293,25 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     setIsPlaying(false);
     setPlayheadSec(0);
     setRevealed(false);
+    setExposureByTarget(createEmptySessionExposureMap());
   }, []);
 
-  const recordAuditionEvent = useCallback(
-    (target: AuditionTarget, useDelta: boolean, mode: DeltaMode) => {
-      setAuditionedTargets((prev) => {
-        if (prev.has(target)) return prev;
-        const next = new Set(prev);
-        next.add(target);
-        return next;
-      });
-      if (useDelta && target !== 'original') {
-        setAuditionedDeltaModes((prev) => {
-          if (prev.has(mode)) return prev;
-          const next = new Set(prev);
-          next.add(mode);
-          return next;
-        });
-      }
-    },
-    []
-  );
+  const auditionedTargets = useMemo(() => {
+    const s = new Set<AuditionTarget>();
+    for (const t of ['original', 'X', 'Y', 'Z'] as AuditionTarget[]) {
+      if (exposureByTarget[t].totalMs > 0) s.add(t);
+    }
+    return s;
+  }, [exposureByTarget]);
+
+  const auditionedDeltaModes = useMemo(() => {
+    const s = new Set<DeltaMode>();
+    for (const slot of ['X', 'Y', 'Z'] as SlotKey[]) {
+      if (exposureByTarget[slot].dspDeltaMs > 0) s.add('dsp');
+      if (exposureByTarget[slot].auditionDeltaMs > 0) s.add('audition');
+    }
+    return s;
+  }, [exposureByTarget]);
 
   const prepareNewTrial = useCallback(async () => {
     const raw = audioEngine.getSourceSamples();
@@ -313,8 +326,7 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     setIsPlaying(false);
     setPlayheadSec(0);
     setRevealed(false);
-    setAuditionedTargets(new Set());
-    setAuditionedDeltaModes(new Set());
+    setExposureByTarget(createEmptySessionExposureMap());
     setRatings(createEmptyTrialRatings());
     setOverallPref(null);
     setNotes('');
@@ -322,33 +334,41 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     const sr = audioEngine.getSampleRate();
     const algos = CANDIDATE_SETS[candidateSetKey].algorithms;
 
-    const prepared = prepareBlindSession({
-      sourceSamples: raw,
-      sampleRate: sr,
-      sourceId: selectedCorpusEntryId || sourceLabel,
-      sourceLabel,
-      baseParams: currentParams,
-      algorithms: algos,
-      regionStartSec,
-      regionEndSec,
-      preRollMaxSec: 0.5,
-      levelMatch,
-      protocol,
-      customAmounts,
-    });
+    try {
+      const prepared = prepareBlindSession({
+        sourceSamples: raw,
+        sampleRate: sr,
+        sourceId: selectedCorpusEntryId || sourceLabel,
+        sourceLabel,
+        baseParams: currentParams,
+        algorithms: algos,
+        regionStartSec,
+        regionEndSec,
+        preRollMaxSec: 0.5,
+        levelMatch,
+        protocol,
+        customAmounts,
+      });
 
-    backendRef.current!.loadSessionBuffers(prepared);
-    transportRef.current!.loadDuration(prepared.snapshot.regionDurationSec);
-    transportRef.current!.setLoop(loop);
+      backendRef.current!.loadSessionBuffers(prepared);
+      transportRef.current!.loadDuration(prepared.snapshot.regionDurationSec);
+      transportRef.current!.setLoop(loop);
 
-    setSession(prepared);
-    setActiveTarget('original');
-    setDeltaListen(false);
-    setDeltaMode('dsp');
-    setPreparing(false);
-    setPrepInfo(
-      `Snapshot ${prepared.snapshot.sessionId} · Region ${prepared.snapshot.regionStartSec.toFixed(2)}–${prepared.snapshot.regionEndSec.toFixed(2)}s (pre-roll ${prepared.snapshot.preRollSec.toFixed(2)}s) · ${sr} Hz · Protocol: ${protocol}`
-    );
+      setSession(prepared);
+      setActiveTarget('original');
+      setDeltaListen(false);
+      setDeltaMode('dsp');
+      setPreparing(false);
+      const calWarn = prepared.snapshot.calibrationIncomplete
+        ? ' · ⚠ Calibration incomplete (best approximation in 0–100%)'
+        : '';
+      setPrepInfo(
+        `Snapshot ${prepared.snapshot.sessionId} · Region ${prepared.snapshot.regionStartSec.toFixed(2)}–${prepared.snapshot.regionEndSec.toFixed(2)}s (pre-roll ${prepared.snapshot.preRollSec.toFixed(2)}s) · ${sr} Hz · Protocol: ${protocol}${calWarn}`
+      );
+    } catch (err) {
+      setPreparing(false);
+      setPrepInfo(err instanceof Error ? err.message : 'Failed to prepare blind trial.');
+    }
   }, [
     audioEngine,
     candidateSetKey,
@@ -370,11 +390,15 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
       tr.stop(false);
       setIsPlaying(false);
       setPlayheadSec(tr.getCurrentPositionSec());
+      syncExposureFromTransport();
     } else {
       const key = resolvePlaybackKey(activeTarget, deltaListen, deltaMode);
-      recordAuditionEvent(activeTarget, deltaListen, deltaMode);
-      await tr.play(key, undefined, () => setIsPlaying(false));
+      await tr.play(key, undefined, () => {
+        setIsPlaying(false);
+        syncExposureFromTransport();
+      });
       setIsPlaying(tr.getIsPlaying());
+      syncExposureFromTransport();
     }
   };
 
@@ -384,10 +408,14 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     if (!tr || !session) return;
     const key = resolvePlaybackKey(target, deltaListen, deltaMode);
     if (isPlaying) {
-      recordAuditionEvent(target, deltaListen, deltaMode);
-      const pos = await tr.switchKey(key, () => setIsPlaying(false));
+      const pos = await tr.switchKey(key, () => {
+        setIsPlaying(false);
+        syncExposureFromTransport();
+      });
       setPlayheadSec(pos);
+      syncExposureFromTransport();
     }
+    // Paused selection intentionally does NOT record listening exposure!
   };
 
   const handleAuditionSlotNow = async (slot: SlotKey) => {
@@ -395,14 +423,20 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     const tr = transportRef.current;
     if (!tr || !session) return;
     const key = resolvePlaybackKey(slot, deltaListen, deltaMode);
-    recordAuditionEvent(slot, deltaListen, deltaMode);
     if (isPlaying) {
-      const pos = await tr.switchKey(key, () => setIsPlaying(false));
+      const pos = await tr.switchKey(key, () => {
+        setIsPlaying(false);
+        syncExposureFromTransport();
+      });
       setPlayheadSec(pos);
     } else {
-      await tr.play(key, undefined, () => setIsPlaying(false));
+      await tr.play(key, undefined, () => {
+        setIsPlaying(false);
+        syncExposureFromTransport();
+      });
       setIsPlaying(tr.getIsPlaying());
     }
+    syncExposureFromTransport();
   };
 
   const handleToggleDelta = async () => {
@@ -411,9 +445,12 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     const tr = transportRef.current;
     if (tr && session && isPlaying && activeTarget !== 'original') {
       const key = resolvePlaybackKey(activeTarget, next, deltaMode);
-      recordAuditionEvent(activeTarget, next, deltaMode);
-      const pos = await tr.switchKey(key, () => setIsPlaying(false));
+      const pos = await tr.switchKey(key, () => {
+        setIsPlaying(false);
+        syncExposureFromTransport();
+      });
       setPlayheadSec(pos);
+      syncExposureFromTransport();
     }
   };
 
@@ -422,9 +459,12 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     const tr = transportRef.current;
     if (tr && session && isPlaying && deltaListen && activeTarget !== 'original') {
       const key = resolvePlaybackKey(activeTarget, true, mode);
-      recordAuditionEvent(activeTarget, true, mode);
-      const pos = await tr.switchKey(key, () => setIsPlaying(false));
+      const pos = await tr.switchKey(key, () => {
+        setIsPlaying(false);
+        syncExposureFromTransport();
+      });
       setPlayheadSec(pos);
+      syncExposureFromTransport();
     }
   };
 
@@ -442,22 +482,43 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
   };
 
   const submissionCheck = useMemo(
-    () => validateTrialSubmission(ratings, overallPref, auditionedTargets),
-    [ratings, overallPref, auditionedTargets]
+    () => validateTrialSubmission(ratings, overallPref, auditionedTargets, exposureByTarget),
+    [ratings, overallPref, auditionedTargets, exposureByTarget]
   );
 
   const handleRevealAndRecord = () => {
-    if (!session || !submissionCheck.valid) return;
+    if (!session) return;
+    const latestExposure = transportRef.current?.getExposureSnapshot() ?? exposureByTarget;
+    const latestTargets = new Set<AuditionTarget>(
+      (['original', 'X', 'Y', 'Z'] as AuditionTarget[]).filter(
+        (t) => latestExposure[t].totalMs > 0
+      )
+    );
+    const check = validateTrialSubmission(ratings, overallPref, latestTargets, latestExposure);
+    if (!check.valid) return;
 
-    const record: BlindTrialRecordV2 = {
-      schema: 'veludo-m23-blind-listening-v2',
+    const latestDeltaModes: DeltaMode[] = [];
+    for (const slot of ['X', 'Y', 'Z'] as SlotKey[]) {
+      if (latestExposure[slot].dspDeltaMs > 0 && !latestDeltaModes.includes('dsp')) {
+        latestDeltaModes.push('dsp');
+      }
+      if (latestExposure[slot].auditionDeltaMs > 0 && !latestDeltaModes.includes('audition')) {
+        latestDeltaModes.push('audition');
+      }
+    }
+
+    const record: BlindTrialRecordV3 = {
+      schema: 'veludo-m24-blind-listening-v3',
       trialId: `trial_${Date.now().toString(36)}`,
       submittedAtIso: new Date().toISOString(),
       evaluatorId: evaluatorId.trim() || 'anonymous',
       corpusEntryId: selectedCorpusEntryId,
       snapshot: session.snapshot,
-      auditionedTargets: Array.from(auditionedTargets),
-      auditionedDeltaModes: Array.from(auditionedDeltaModes),
+      protocolInterpretation: interpretProtocol(session.snapshot.protocol),
+      completeness: check.completeness,
+      auditionedTargets: Array.from(latestTargets),
+      auditionedDeltaModes: latestDeltaModes,
+      exposureByTarget: latestExposure,
       ratings: {
         X: { ...ratings.X },
         Y: { ...ratings.Y },
@@ -480,9 +541,9 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
   const handleExportJson = () => {
     const aggregated = aggregateListeningSessions(trials);
     const payload = {
-      schema: 'veludo-m23-blind-listening-v2-export',
+      schema: 'veludo-m24-blind-listening-v3-export',
       exportedAtIso: new Date().toISOString(),
-      note: 'Human listener responses recorded locally; missing criteria are explicitly null (never fabricated).',
+      note: 'Human listener responses recorded locally; missing criteria are explicitly null (never fabricated). Complete vs partial trials and historical Delta RMS records are tracked separately.',
       trialCount: trials.length,
       summary: aggregated,
       trials,
@@ -491,7 +552,7 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `VELUDO_M2_3_BlindListening_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `VELUDO_M2_4_BlindListening_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -502,7 +563,7 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `VELUDO_M2_3_BlindListening_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `VELUDO_M2_4_BlindListening_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -633,26 +694,52 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
               <span className="text-[10px] font-mono uppercase tracking-[0.06em] text-[#9EA2A8]">
                 Comparison Protocol
               </span>
-              <div className="grid grid-cols-3 gap-1 bg-[#15171A] p-0.5 border border-[#32363C] rounded-[2px]">
+              <div className="grid grid-cols-4 gap-1 bg-[#15171A] p-0.5 border border-[#32363C] rounded-[2px]">
                 {(
                   [
-                    { id: 'equal_amount', label: 'Equal Amt' },
-                    { id: 'matched_attenuation', label: 'Match Att' },
-                    { id: 'perceptually_matched', label: 'Manual' },
-                  ] as Array<{ id: BlindProtocol; label: string }>
+                    {
+                      id: 'equal_amount',
+                      label: 'Equal Amt',
+                      title: 'Same nominal amount (%) across candidates',
+                      disabled: false,
+                    },
+                    {
+                      id: 'matched_delta_energy',
+                      label: 'Match Δ RMS',
+                      title:
+                        'Matches removed-energy Delta RMS across 0..100% (NOT equivalent to sub-harmonic roughness reduction)',
+                      disabled: false,
+                    },
+                    {
+                      id: 'matched_subharmonic_attenuation',
+                      label: 'Match Sub-H',
+                      title:
+                        'Requires synthetic ground-truth stems (available programmatically via ValidationMetrics / Signal Lab stems; unavailable on unseparated real vocal files)',
+                      disabled: true,
+                    },
+                    {
+                      id: 'perceptually_matched',
+                      label: 'Manual',
+                      title: 'Manual pre-blind per-algorithm amounts',
+                      disabled: false,
+                    },
+                  ] as Array<{ id: BlindProtocol; label: string; title: string; disabled: boolean }>
                 ).map((p) => (
                   <button
                     key={p.id}
                     type="button"
+                    disabled={p.disabled}
+                    title={p.title}
                     onClick={() => {
+                      if (p.disabled) return;
                       setProtocol(p.id);
                       invalidateCurrentSession();
                     }}
-                    className={`py-1 px-1 text-[10px] font-mono rounded-[1px] ${
+                    className={`py-1 px-1 text-[9.5px] font-mono rounded-[1px] ${
                       protocol === p.id
                         ? 'bg-[#34383F] text-[#F2F1ED] font-semibold'
                         : 'text-[#8A8F98] hover:text-[#F2F1ED]'
-                    }`}
+                    } ${p.disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
                   >
                     {p.label}
                   </button>
@@ -992,31 +1079,49 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {(['X', 'Y', 'Z'] as SlotKey[]).map((slot) => {
           const snap = session?.snapshot.candidateSnapshots[slot];
+          const exp = exposureByTarget[slot];
+          const slotHeard = exp.totalMs > 0;
+          const calIncomplete = Boolean(snap?.calibration?.incomplete);
           return (
             <div
               key={slot}
               className="bg-[#FAF9F6] border border-[#D2CFC6] rounded-[2px] flex flex-col"
             >
-              <div className="px-4 py-2 border-b border-[#D2CFC6] bg-[#EAE8E2] flex items-center justify-between">
-                <span className="font-mono text-[11.5px] font-semibold text-[#1A1C1E]">
-                  Candidate {slot}
-                  {revealed && snap
-                    ? ` — ${algoLabel(snap.algorithm)} (Amt ${snap.params.amount}%, LM ${snap.levelMatchGainDb >= 0 ? '+' : ''}${snap.levelMatchGainDb.toFixed(1)} dB)`
-                    : ' (Hidden)'}
-                </span>
+              <div className="px-4 py-2 border-b border-[#D2CFC6] bg-[#EAE8E2] flex items-center justify-between gap-2">
+                <div className="flex flex-col">
+                  <span className="font-mono text-[11.5px] font-semibold text-[#1A1C1E]">
+                    Candidate {slot}
+                    {revealed && snap
+                      ? ` — ${algoLabel(snap.algorithm)} (Amt ${snap.params.amount}%, LM ${snap.levelMatchGainDb >= 0 ? '+' : ''}${snap.levelMatchGainDb.toFixed(1)} dB)`
+                      : ' (Hidden)'}
+                  </span>
+                  {session && (
+                    <span className="font-mono text-[9.5px] text-[#5B6068]">
+                      Heard: {(exp.totalMs / 1000).toFixed(1)}s (Δ{' '}
+                      {((exp.dspDeltaMs + exp.auditionDeltaMs) / 1000).toFixed(1)}s)
+                      {calIncomplete ? ' · ⚠ Cal incomplete' : ''}
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   disabled={!session}
                   onClick={() => void handleAuditionSlotNow(slot)}
                   className="px-2 py-0.5 text-[10px] font-mono bg-[#242629] text-[#F2F1ED] rounded-[2px] disabled:opacity-40"
                 >
-                  {auditionedTargets.has(slot) ? '✓ ' : ''}Audition {slot}
+                  {slotHeard ? '✓ ' : ''}Audition {slot}
                 </button>
               </div>
 
               <div className="p-3.5 flex flex-col gap-2.5">
+                {session && !slotHeard && !revealed && (
+                  <div className="text-[10px] font-mono text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B] px-2 py-1 rounded-[2px]">
+                    Play Candidate {slot} before rating it.
+                  </div>
+                )}
                 {RATING_CRITERIA_V2.map((field) => {
                   const val = ratings[slot][field.key];
+                  const ratingDisabled = !session || revealed || !slotHeard;
                   return (
                     <div key={field.key} className="flex flex-col gap-1">
                       <div className="flex items-center justify-between text-[11px]">
@@ -1046,13 +1151,13 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
                           <button
                             key={score}
                             type="button"
-                            disabled={!session || revealed}
+                            disabled={ratingDisabled}
                             onClick={() => updateRating(slot, field.key, score)}
                             className={`py-1 text-[10.5px] font-mono border rounded-[2px] ${
                               val === score
                                 ? 'bg-[#D9531E] text-[#FFFFFF] border-[#B84314] font-semibold'
                                 : 'bg-[#FFFFFF] text-[#1A1C1E] border-[#C9C6BC] hover:border-[#6B7078]'
-                            } ${!session || revealed ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            } ${ratingDisabled ? 'opacity-50 cursor-not-allowed' : ''}`}
                           >
                             {score}
                           </button>
@@ -1180,7 +1285,8 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EAE8E2]">
-                  {trials.slice(0, 10).map((tr) => {
+                  {trials.slice(0, 10).map((rawTr) => {
+                    const tr = normalizeBlindTrialRecord(rawTr);
                     const prefAlgo =
                       tr.overallPreference === 'X' ||
                       tr.overallPreference === 'Y' ||
@@ -1196,7 +1302,9 @@ export const BlindListeningLab: React.FC<BlindListeningLabProps> = ({
                           {tr.snapshot.sourceLabel.slice(0, 22)} (
                           {tr.snapshot.regionStartSec.toFixed(1)}–{tr.snapshot.regionEndSec.toFixed(1)}s)
                         </td>
-                        <td className="py-1 px-2">{tr.snapshot.protocol}</td>
+                        <td className="py-1 px-2">
+                          {tr.protocolInterpretation} [{tr.completeness}]
+                        </td>
                         <td className="py-1 px-2">
                           X:{tr.snapshot.mapping.X} · Y:{tr.snapshot.mapping.Y} · Z:
                           {tr.snapshot.mapping.Z}

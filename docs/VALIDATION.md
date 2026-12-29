@@ -1,4 +1,4 @@
-# VELUDO — Validation, Benchmarks & Known Limitations (M1 – M2.3)
+# VELUDO — Validation, Benchmarks & Known Limitations (M1 – M2.4)
 
 All results reported below were directly executed and measured via `npm test` (Vitest), `npm run benchmark:full`, and `npm run smoke:worklet` (Headless Chromium) against the exact `VeludoEngine` code shipped in each milestone. No numbers are estimated or mocked.
 
@@ -95,7 +95,7 @@ Measured via `npm run benchmark:full` (`benchmarks/m2_2_results.json`, 48 kHz / 
 | Clean Breathy Voice (`amt=65, adapt=75`) | Err `-48.32 dBFS` · `73.1%` bins | Err `-45.25 dBFS` · `89.6%` bins | **Err `-62.88 dBFS` · `7.8%` bins** | Mode C is `+17.6 dB` cleaner |
 | Default Settings on `f0/3` + 35c vib + breath | Atten `2.83 dB` · SDR `9.18` | Atten `4.28 dB` · SDR `10.57` | **Atten `6.97 dB` · SDR `12.91` · `39.5%` bins** | Strongest default balance on moderate vibrato roughness |
 
-Full milestone reports and derivations are documented in [`M1_1_RESULTS.md`](./M1_1_RESULTS.md), [`M2_1_RESULTS.md`](./M2_1_RESULTS.md), [`M2_2_RESULTS.md`](./M2_2_RESULTS.md), [`M2_3_RESULTS.md`](./M2_3_RESULTS.md), [`DYNAMIC_HARMONIC_PROTECTION.md`](./DYNAMIC_HARMONIC_PROTECTION.md), [`LOW_REGISTER_LIMITATIONS.md`](./LOW_REGISTER_LIMITATIONS.md), [`HYBRID_BC_EVALUATION.md`](./HYBRID_BC_EVALUATION.md), [`PERCEPTUAL_VALIDATION_V2.md`](./PERCEPTUAL_VALIDATION_V2.md), [`CPP_PORTABILITY_SPEC.md`](./CPP_PORTABILITY_SPEC.md), and [`DSP_FREEZE_CRITERIA.md`](./DSP_FREEZE_CRITERIA.md).
+Full milestone reports and derivations are documented in [`M1_1_RESULTS.md`](./M1_1_RESULTS.md), [`M2_1_RESULTS.md`](./M2_1_RESULTS.md), [`M2_2_RESULTS.md`](./M2_2_RESULTS.md), [`M2_3_RESULTS.md`](./M2_3_RESULTS.md), [`M2_4_RESULTS.md`](./M2_4_RESULTS.md), [`DSP_FREEZE_MANIFEST.md`](./DSP_FREEZE_MANIFEST.md), [`INTEROP_FIXTURES.md`](./INTEROP_FIXTURES.md), [`DYNAMIC_HARMONIC_PROTECTION.md`](./DYNAMIC_HARMONIC_PROTECTION.md), [`LOW_REGISTER_LIMITATIONS.md`](./LOW_REGISTER_LIMITATIONS.md), [`HYBRID_BC_EVALUATION.md`](./HYBRID_BC_EVALUATION.md), [`PERCEPTUAL_VALIDATION_V2.md`](./PERCEPTUAL_VALIDATION_V2.md), [`CPP_PORTABILITY_SPEC.md`](./CPP_PORTABILITY_SPEC.md), and [`DSP_FREEZE_CRITERIA.md`](./DSP_FREEZE_CRITERIA.md).
 
 ### 2.6 M2.3 Verification Summary (9 Suites / 79 Tests, 300s Soak & 5-Algorithm Benchmark)
 
@@ -104,6 +104,18 @@ Full milestone reports and derivations are documented in [`M1_1_RESULTS.md`](./M
 - **Overhead Budget**: At 48 kHz / FFT 2048 (`O/O`), `Δ(C2 - C) = +0.0899 ms/frame` (`14.4× RT`) and `Δ(BC - C) = +0.0871 ms/frame` (`14.7× RT`), both well below the `< 0.20 ms` M2.3 budget.
 - **300-Second Sustained Streaming Soak (`48 kHz`, `Q=128`, `FFT 2048`, `112,500 quanta`)**: Mode B (`19.65× RT`), Mode C2 (`17.11× RT`), and Hybrid BC (`16.60× RT`) completed 5 continuous minutes with zero progressive P95 drift and `0` non-finite samples across 43.2 million total processed samples.
 - **Multivariate Least-Squares Stem Audit**: 3×3 Gram matrix projection confirmed `maxStemCrossCorr < 0.020` and mix reconstruction error `< -100 dBFS` across all synthetic composite benchmarks.
+
+### 2.7 M2.4 Verification Summary (10 Suites / 88 Tests, Reconstructed-Audio Transition Proof & 20 Interop Fixtures)
+
+- **Automated Test Suites**: `src/tests/m2-4.test.ts` adds 9 multi-part test blocks covering all 17 mandatory M2.4 contract, perceptual, audio-domain, and interop areas (total **10 files / 88 tests — 100% PASS**), with zero modifications to any of the 79 existing tests or 23 historical fixtures.
+- **Reconstructed-Audio Pitch-Jump Validation (`evaluateDynamicTransitionAudioDomain`, `200 Hz f0/2 -> 300 Hz`, `amount=90, adaptive=50, releaseMs=260, maxAttenuationDb=20, FFT=2048, 48 kHz`, `algorithmicLatencyMs=42.67 ms`, `pitchDetectionLagMs=8.67 ms`)**:
+  - **Mode A**: mask peak `0.76 dB` (`21.3 ms`) | audio peak F0 `0.17 dB`, audio rec `<= 5 ms`, attack `-0.11 dB`, transition RMS `-36.83 dB`, click ratio `1.001`
+  - **Mode B**: mask peak `3.82 dB` (`85.3 ms`) | audio peak F0 `3.99 dB` (H1–5 `4.22 dB`), mean F0 `1.87 dB`, audio rec `72 ms` (`74 ms` H1–5), attack `-2.06 dB`, transition RMS `-14.38 dB`, click ratio `0.953`
+  - **Mode C**: mask peak `1.52 dB` (`32.0 ms`) | audio peak F0 `1.52 dB` (H1–5 `1.56 dB`), mean F0 `0.59 dB`, audio rec `30 ms` (`31 ms` H1–5), attack `-0.82 dB`, transition RMS `-22.36 dB`, click ratio `0.996`
+  - **Mode C2**: mask peak `0.04 dB` (`10.7 ms`) | audio peak F0 **`0.07 dB`** (H1–5 `0.07 dB`), mean F0 `0.006 dB`, audio rec **`<= 5 ms`**, attack **`-0.02 dB`**, transition RMS **`-42.63 dB`**, click ratio **`1.001`**
+  - **Mode BC**: matches C2 on clean post-jump (`0.07 dB`, `<= 5 ms`, `-42.63 dB`, `1.001`)
+- **Language-Independent Interop Fixtures (`fixtures/interop/v1/`)**: `npm run verify:interop-fixtures` passes **20/20 bit-identical** across `2.878 MB` of raw `f32le` IEEE-754 Float32 PCM + JSON metadata + SHA-256 digests (covering all 15 mandatory categories + complementary `A/C/BC` references + mid-stream parameter automation).
+- **M2.4 `benchmark:quick` (Node v22.24.0, 48 kHz, `O/O`) & Chromium Smoke**: FFT 1024 B `0.359 ms` (`10.9× RT`) / C2 `0.339 ms` (`12.9× RT`); FFT 2048 B `0.402 ms` (`19.7× RT`) / C `0.697 ms` (`12.2× RT`) / C2 `0.788 ms` (`11.0× RT`) / BC `0.777 ms` (`11.3× RT`); FFT 4096 B `0.747 ms` (`20.4× RT`) / C2 `0.929 ms` (`17.2× RT`) / BC `1.399 ms` (`12.2× RT`). `npm run smoke:worklet` Stage 1 + Stage 2 passed in Headless Chromium with `0` errors.
 
 ---
 

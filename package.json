@@ -17,7 +17,9 @@
     "benchmark:m23": "tsx scripts/benchmark.ts --m23",
     "smoke:worklet": "node scripts/worklet-smoke.mjs",
     "generate:fixtures": "tsx scripts/generate-golden.ts",
-    "generate:m23-fixtures": "tsx scripts/generate-mode-c2-bc-fixtures.ts"
+    "generate:m23-fixtures": "tsx scripts/generate-mode-c2-bc-fixtures.ts",
+    "generate:interop-fixtures": "tsx scripts/generate-interop-fixtures.ts",
+    "verify:interop-fixtures": "tsx scripts/generate-interop-fixtures.ts --verify"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
